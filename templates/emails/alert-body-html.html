@@ -81,6 +81,10 @@
             <span style="background-color: #eeeeee; color: #333333; padding-left: 4px; padding-right: 4px; border-radius: 2px;">
                 Ignored
             </span>
+            {% elif ping.signal %}
+            <span style="background-color: #f2dede; color: #333333; padding-left: 4px; padding-right: 4px; border-radius: 2px;">
+                Killed by signal {{ ping.signal }}
+            </span>
             {% elif ping.exitstatus > 0 %}
             <span style="background-color: #f2dede; color: #333333; padding-left: 4px; padding-right: 4px; border-radius: 2px;">
                 Exit status {{ ping.exitstatus }}

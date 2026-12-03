@@ -41,17 +41,23 @@ completes:</p>
 
 <span class="k">[Service]</span>
 <span class="na">Type</span><span class="o">=</span><span class="s">oneshot</span>
-<span class="na">ExecStartPre</span><span class="o">=</span><span class="s">-curl -sS -m 10 --retry 5 PING_URL/start</span>
+<span class="na">ExecStartPre</span><span class="o">=</span><span class="s">-curl -sS -m 10 --retry 5 &quot;PING_URL/start?rid=${INVOCATION_ID}&quot;</span>
 <span class="na">ExecStart</span><span class="o">=</span><span class="s">rsync -a /opt/media/ remote_user@remote_host:/opt/media/</span>
-<span class="na">ExecStopPost</span><span class="o">=</span><span class="s">curl -sS -m 10 --retry 5 PING_URL/${EXIT_STATUS}</span>
+<span class="na">ExecStopPost</span><span class="o">=</span><span class="s">curl -sS -m 10 --retry 5 &quot;PING_URL/${EXIT_STATUS}?rid=${INVOCATION_ID}&quot;</span>
 </code></pre></div>
 
 <p>The <code>ExecStartPre</code> command runs before the main process. The "-" prefix in front of the
 command is important and tells Systemd to ignore curl failure (timeout or non-zero exit
 status), which could otherwise prevent the main command from running.</p>
 <p>The <code>ExecStopPost</code> command runs after the main process finishes. Systemd provides an
-<code>$EXIT_STATUS</code> variable with the exit status of the main process (a 0-255 number).
-SITE_NAME will consider exit status 0 as success, and anything above 0 as failure.</p>
+<code>$EXIT_STATUS</code> variable with the exit status of the main process. For a normal exit
+this is a 0-255 number. If the process is killed by a signal, this is the signal name
+(for example, <code>TERM</code> or <code>KILL</code>). SITE_NAME considers exit status 0 as success, and any
+non-zero exit status or signal name as failure.</p>
+<p>The <code>$INVOCATION_ID</code> variable identifies the current service run, and is the same for
+the start and exit requests. Passing it as the <code>rid</code> parameter lets SITE_NAME correlate
+the two events. If a success request for the same run arrives late or is delivered more
+than once, it cannot overwrite an already recorded failure.</p>
 <p>curl flags:</p>
 <ul>
 <li><code>-sS</code> means "suppress output except errors". This is so that if the curl call fails,

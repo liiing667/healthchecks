@@ -41,6 +41,7 @@ from hc.api.forms import FlipsFiltersForm
 from hc.api.models import Channel, Check, Flip, Notification, Ping, prepare_durations
 from hc.lib.badges import check_signature, get_badge_svg, get_badge_url
 from hc.lib.signing import unsign_bounce_id
+from hc.lib.signals import normalize_signal_name
 from hc.lib.string import is_valid_uuid_string, match_keywords
 from hc.lib.tz import all_timezones, legacy_timezones
 
@@ -201,6 +202,7 @@ def ping(
     check: Check | None = None,
     action: str = "success",
     exitstatus: int | None = None,
+    signal: str | None = None,
 ) -> HttpResponse:
     if check is None:
         try:
@@ -210,6 +212,12 @@ def ping(
 
     if exitstatus is not None and exitstatus > 255:
         return HttpResponseBadRequest("invalid url format")
+
+    signal_name: str | None = None
+    if signal is not None:
+        signal_name = normalize_signal_name(signal)
+        if signal_name is None:
+            return HttpResponseBadRequest("invalid url format")
 
     headers = request.META
     remote_addr = headers.get("HTTP_X_FORWARDED_FOR", headers["REMOTE_ADDR"])
@@ -227,7 +235,9 @@ def ping(
     ua = headers.get("HTTP_USER_AGENT", "")
     body = request.body[: settings.PING_BODY_LIMIT]
 
-    if exitstatus is not None and exitstatus > 0:
+    forced_failure = False
+    if signal_name is not None or (exitstatus is not None and exitstatus > 0):
+        forced_failure = True
         action = "fail"
 
     if check.methods == "POST" and method != "POST":
@@ -246,13 +256,28 @@ def ping(
         else:
             action = "ign"
 
+    if forced_failure and action != "ign":
+        # An explicit failure (non-zero exit status or a signal) takes
+        # precedence over keyword matches in the request body.
+        action = "fail"
+
     rid, rid_str = None, request.GET.get("rid")
     if rid_str is not None:
         if not is_valid_uuid_string(rid_str):
             return HttpResponseBadRequest("invalid uuid format")
         rid = UUID(rid_str)
 
-    check.ping(remote_addr, scheme, method, ua, body, action, rid, exitstatus)
+    check.ping(
+        remote_addr,
+        scheme,
+        method,
+        ua,
+        body,
+        action,
+        rid,
+        exitstatus,
+        signal_name,
+    )
 
     response = HttpResponse("OK")
     if settings.PING_BODY_LIMIT is not None:
@@ -268,6 +293,7 @@ def ping_by_slug(
     slug: str,
     action: str = "success",
     exitstatus: int | None = None,
+    signal: str | None = None,
 ) -> HttpResponse:
     if slug != slug.lower():
         return HttpResponseBadRequest("invalid url format")
@@ -297,7 +323,7 @@ def ping_by_slug(
     except Check.MultipleObjectsReturned:
         return HttpResponse("ambiguous slug", status=409)
 
-    response = ping(request, check.code, check, action, exitstatus)
+    response = ping(request, check.code, check, action, exitstatus, signal)
     if response.status_code == 200 and created:
         response.content = b"Created"
         response.status_code = 201

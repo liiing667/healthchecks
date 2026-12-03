@@ -168,6 +168,17 @@ class PingDetailsTestCase(BaseTestCase):
         r = self.client.get(self.url)
         self.assertContains(r, "(exit status 0)", status_code=200)
 
+    def test_it_shows_signal(self) -> None:
+        Ping.objects.create(
+            owner=self.check, n=1, kind="fail", signal="SIGKILL"
+        )
+
+        self.client.login(username="alice@example.org", password="password")
+        r = self.client.get(self.url)
+        self.assertContains(
+            r, "(failure, killed by signal SIGKILL)", status_code=200
+        )
+
     def test_it_decodes_plaintext_email_body(self) -> None:
         Ping.objects.create(
             owner=self.check, n=1, scheme="email", body_raw=PLAINTEXT_EMAIL

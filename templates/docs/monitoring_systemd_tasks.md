@@ -48,9 +48,9 @@ Requires=network-online.target
 
 [Service]
 Type=oneshot
-ExecStartPre=-curl -sS -m 10 --retry 5 PING_URL/start
+ExecStartPre=-curl -sS -m 10 --retry 5 "PING_URL/start?rid=${INVOCATION_ID}"
 ExecStart=rsync -a /opt/media/ remote_user@remote_host:/opt/media/
-ExecStopPost=curl -sS -m 10 --retry 5 PING_URL/${EXIT_STATUS}
+ExecStopPost=curl -sS -m 10 --retry 5 "PING_URL/${EXIT_STATUS}?rid=${INVOCATION_ID}"
 ```
 
 The `ExecStartPre` command runs before the main process. The "-" prefix in front of the
@@ -58,8 +58,15 @@ command is important and tells Systemd to ignore curl failure (timeout or non-ze
 status), which could otherwise prevent the main command from running.
 
 The `ExecStopPost` command runs after the main process finishes. Systemd provides an
-`$EXIT_STATUS` variable with the exit status of the main process (a 0-255 number).
-SITE_NAME will consider exit status 0 as success, and anything above 0 as failure.
+`$EXIT_STATUS` variable with the exit status of the main process. For a normal exit
+this is a 0-255 number. If the process is killed by a signal, this is the signal name
+(for example, `TERM` or `KILL`). SITE_NAME considers exit status 0 as success, and any
+non-zero exit status or signal name as failure.
+
+The `$INVOCATION_ID` variable identifies the current service run, and is the same for
+the start and exit requests. Passing it as the `rid` parameter lets SITE_NAME correlate
+the two events. If a success request for the same run arrives late or is delivered more
+than once, it cannot overwrite an already recorded failure.
 
 curl flags:
 

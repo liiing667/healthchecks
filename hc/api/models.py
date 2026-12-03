@@ -33,6 +33,7 @@ from hc.api import transports
 from hc.lib import emails
 from hc.lib.date import month_boundaries, seconds_in_month
 from hc.lib.s3 import GetObjectError, get_object, put_object, remove_objects
+from hc.lib.signals import normalize_signal_name
 from hc.lib.urls import absolute_reverse
 
 STATUSES = (("up", "Up"), ("down", "Down"), ("new", "New"), ("paused", "Paused"))
@@ -500,7 +501,14 @@ class Check(models.Model):
         action: str,
         rid: uuid.UUID | None,
         exitstatus: int | None = None,
+        signal: str | None = None,
     ) -> None:
+        if signal is not None:
+            signal = normalize_signal_name(signal)
+            if signal is None:
+                raise ValueError("invalid signal name")
+            action = "fail"
+
         # The following block updates a Check object, then creates a Ping object.
         # There's a possible race condition where the "sendalerts" command sees
         # the updated Check object before the Ping object is created.
@@ -510,6 +518,13 @@ class Check(models.Model):
             # lead to a deadlock
             self = Check.objects.select_for_update().get(id=self.id)
             frozen_now = now()
+
+            if action == "success" and rid is not None:
+                # A late or duplicate success event for a run that already
+                # reported failure must not overwrite that failure. Record the
+                # event as ignored so it remains visible for auditing.
+                if Ping.objects.filter(owner=self, rid=rid, kind="fail").exists():
+                    action = "ign"
 
             if self.status == "paused" and self.manual_resume:
                 action = "ign"
@@ -560,7 +575,8 @@ class Check(models.Model):
             else:
                 ping.body_raw = body
             ping.rid = rid
-            ping.exitstatus = exitstatus
+            ping.exitstatus = None if signal is not None else exitstatus
+            ping.signal = signal
             ping.save()
 
         # Upload ping body to S3 outside the DB transaction, because this operation
@@ -698,6 +714,7 @@ class Ping(models.Model):
     body_raw = models.BinaryField(null=True)
     object_size = models.IntegerField(null=True)
     exitstatus = models.SmallIntegerField(null=True)
+    signal = models.CharField(max_length=16, null=True, blank=True)
     rid = models.UUIDField(null=True)
 
     class GetBodyError(Exception):
@@ -791,6 +808,8 @@ class Ping(models.Model):
         if self.kind == "ign":
             return "Ignored"
         if self.kind == "fail":
+            if self.signal:
+                return f"Killed by signal {self.signal}"
             if self.exitstatus:
                 return f"Exit status {self.exitstatus}"
             return "Failure"

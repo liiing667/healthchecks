@@ -71,6 +71,18 @@ class PingBySlugTestCase(BaseTestCase):
         self.assertEqual(ping.kind, "fail")
         self.assertEqual(ping.exitstatus, 123)
 
+    def test_signal_exit_status_works(self) -> None:
+        r = self.client.get(self.url + "/KILL")
+        self.assertEqual(r.status_code, 200)
+
+        self.check.refresh_from_db()
+        self.assertEqual(self.check.status, "down")
+
+        ping = Ping.objects.get()
+        self.assertEqual(ping.kind, "fail")
+        self.assertEqual(ping.signal, "SIGKILL")
+        self.assertIsNone(ping.exitstatus)
+
     def test_it_handles_duplicates(self) -> None:
         # Another check with the same slug:
         Check.objects.create(project=self.project, name="foo", slug="foo")

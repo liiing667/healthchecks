@@ -374,6 +374,85 @@ class PingTestCase(BaseTestCase):
         self.assertEqual(ping.kind, "fail")
         self.assertEqual(ping.exitstatus, 123)
 
+    def test_signal_exit_status_works(self) -> None:
+        r = self.client.get(self.url + "/KILL")
+        self.assertEqual(r.status_code, 200)
+
+        self.check.refresh_from_db()
+        self.assertEqual(self.check.status, "down")
+        self.assertEqual(self.check.alert_after, None)
+
+        ping = Ping.objects.get()
+        self.assertEqual(ping.kind, "fail")
+        self.assertEqual(ping.signal, "SIGKILL")
+        self.assertIsNone(ping.exitstatus)
+        self.assertEqual(ping.get_kind_display(), "Killed by signal SIGKILL")
+
+        flip = Flip.objects.get()
+        self.assertEqual(flip.new_status, "down")
+        self.assertEqual(flip.reason, "fail")
+
+        # The persisted status must survive a fresh Check instance (for
+        # example, after the web process or the notification worker restarts).
+        reloaded = Check.objects.get(id=self.check.id)
+        self.assertEqual(reloaded.get_status(), "down")
+
+    def test_sig_prefixed_signal_exit_status_works(self) -> None:
+        r = self.client.get(self.url + "/SIGTERM")
+        self.assertEqual(r.status_code, 200)
+
+        ping = Ping.objects.get()
+        self.assertEqual(ping.kind, "fail")
+        self.assertEqual(ping.signal, "SIGTERM")
+
+    def test_signal_exit_status_cannot_be_overridden_by_keywords(self) -> None:
+        self.check.filter_http_body = True
+        self.check.success_kw = "SUCCESS"
+        self.check.save()
+
+        r = self.client.post(
+            self.url + "/SEGV", data="SUCCESS!", content_type="text/plain"
+        )
+        self.assertEqual(r.status_code, 200)
+
+        ping = Ping.objects.get()
+        self.assertEqual(ping.kind, "fail")
+        self.assertEqual(ping.signal, "SIGSEGV")
+
+    def test_it_rejects_invalid_signal_name(self) -> None:
+        r = self.client.get(self.url + "/SIG")
+        self.assertEqual(r.status_code, 400)
+
+    def test_late_success_same_rid_does_not_overwrite_failure(self) -> None:
+        rid = uuid4()
+
+        r = self.client.get(self.url + f"/KILL?rid={rid}")
+        self.assertEqual(r.status_code, 200)
+        r = self.client.get(self.url + f"/0?rid={rid}")
+        self.assertEqual(r.status_code, 200)
+
+        self.check.refresh_from_db()
+        self.assertEqual(self.check.status, "down")
+
+        pings = Ping.objects.order_by("n")
+        self.assertEqual(pings[0].kind, "fail")
+        # The late success is still recorded for auditing, but it must not
+        # change the check back to "up".
+        self.assertEqual(pings[1].kind, "ign")
+        self.assertEqual(Flip.objects.count(), 1)
+
+    def test_success_with_new_rid_recovers_after_signal(self) -> None:
+        r = self.client.get(self.url + f"/TERM?rid={uuid4()}")
+        self.assertEqual(r.status_code, 200)
+        r = self.client.get(self.url + f"/0?rid={uuid4()}")
+        self.assertEqual(r.status_code, 200)
+
+        self.check.refresh_from_db()
+        self.assertEqual(self.check.status, "up")
+
+        flips = Flip.objects.order_by("id")
+        self.assertEqual([f.new_status for f in flips], ["down", "up"])
+
     def test_it_rejects_exit_status_over_255(self) -> None:
         r = self.client.get(self.url + "/256")
         self.assertEqual(r.status_code, 400)

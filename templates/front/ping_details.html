@@ -4,6 +4,8 @@
     <h3>Ping #{{ ping.n }}
         {% if ping.kind == "ign" %}
         <span class="text-muted">(ignored)</span>
+        {% elif ping.signal %}
+        <span class="text-danger">(failure, killed by signal {{ ping.signal }})</span>
         {% elif ping.exitstatus > 0 %}
         <span class="text-danger">(failure, exit status {{ ping.exitstatus }})</span>
         {% elif ping.exitstatus == 0 %}

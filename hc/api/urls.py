@@ -36,6 +36,7 @@ uuid_urls = [
     path("start", views.ping, {"action": "start"}),
     path("log", views.ping, {"action": "log"}),
     path("<int:exitstatus>", views.ping),
+    path("<str:signal>", views.ping),
 ]
 
 slug_urls = [
@@ -43,6 +44,7 @@ slug_urls = [
     path("start", views.ping_by_slug, {"action": "start"}),
     path("log", views.ping_by_slug, {"action": "log"}),
     path("<int:exitstatus>", views.ping_by_slug),
+    path("<str:signal>", views.ping_by_slug),
 ]
 
 api_urls = [
