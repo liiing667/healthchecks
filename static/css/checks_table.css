@@ -6,6 +6,64 @@
     background-color: var(--table-bg-hover);
 }
 
+/* Expandable "Recent Events" panels */
+#checks-table tr.check-events-row > td {
+    padding: 0 15px 15px 50px;
+    background-color: var(--table-bg-hover);
+    border-top: 0;
+}
+
+.check-events .check-events-loading,
+.check-events .check-events-error {
+    color: var(--text-muted);
+    padding: 12px 4px;
+}
+
+.check-events .check-events-error {
+    color: var(--text-danger);
+}
+
+.check-events .check-events-error a {
+    margin-left: 8px;
+}
+
+.check-events table#log {
+    margin-bottom: 0;
+}
+
+.check-events .alert.no-events {
+    margin-bottom: 0;
+    padding: 20px;
+}
+
+.check-events .spinner {
+    display: inline-block;
+    margin: 0 6px 0 0;
+    vertical-align: middle;
+}
+
+.check-events .check-events-pager {
+    text-align: center;
+    padding-top: 8px;
+}
+
+.expand-events .ic-desc {
+    display: inline-block;
+    transition: transform 150ms ease-in-out;
+}
+
+.expand-events.expanded .ic-desc {
+    transform: rotate(180deg);
+}
+
+.expand-events {
+    color: var(--text-muted);
+}
+
+.expand-events:hover {
+    color: var(--link-color);
+}
+
 .my-checks-name.unnamed, #checks-table span.unavailable {
     color: var(--text-muted);
     font-style: italic;

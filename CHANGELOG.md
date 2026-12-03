@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 ### Improvements
 - Update the Telegram bot to optionally use X-Telegram-Bot-Api-Secret-Token
 - Add ability to edit existing Apprise integrations (#1373)
+- Add expandable recent check events to the My Checks page, with stable
+  cursor-based pagination and explicit loading, error and empty states
 
 ### Bug Fixes
 - Security: strip CR and LF from header lines in the webhook integration

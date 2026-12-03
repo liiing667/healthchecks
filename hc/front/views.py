@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import email
 import logging
 import os
@@ -8,6 +10,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import datetime
+from datetime import timezone
 from datetime import timedelta as td
 from itertools import islice
 from typing import TypedDict, cast
@@ -965,6 +968,130 @@ def _get_events(
     return events[:page_limit]
 
 
+# A stable ordering position of an event inside a check's event stream.
+# Events are ordered by created time, descending. Events sharing the same
+# created timestamp are disambiguated by a type rank and the row's primary key.
+# The rank mirrors _get_events(): at an equal timestamp flips sort after pings
+# and notifications.
+EVENT_RANK = {"ping": 0, "notification": 1, "flip": 2}
+
+
+def _event_key(
+    event: Notification | WithAnnotations[Ping, PingAnnotations] | Flip,
+) -> tuple[float, int, int]:
+    """Return the stable ordering key of an event.
+
+    The key is unique within a check and never changes while the event
+    exists. It can therefore be used as a keyset pagination cursor: paging
+    with the key guarantees no row is skipped or returned twice, even when
+    new events are inserted or old events are deleted between requests.
+    """
+    if isinstance(event, Ping):
+        rank, row_id = EVENT_RANK["ping"], event.id
+    elif isinstance(event, Notification):
+        rank, row_id = EVENT_RANK["notification"], event.id
+    else:
+        rank, row_id = EVENT_RANK["flip"], event.id
+
+    return event.created.timestamp(), rank, row_id
+
+
+def _encode_cursor(key: tuple[float, int, int]) -> str:
+    # repr() round-trips a float through text without losing precision
+    # (unlike a fixed-decimal format, which could round the timestamp to a
+    # value on the wrong side of a same-microsecond boundary).
+    raw = f"{key[0]!r}:{key[1]}:{key[2]}".encode()
+    return base64.urlsafe_b64encode(raw).decode()
+
+
+def _decode_cursor(value: str) -> tuple[float, int, int] | None:
+    """Decode an opaque pagination cursor.
+
+    Returns None for malformed or otherwise invalid cursors instead of
+    raising, so callers can reject them with a 400 response.
+    """
+    try:
+        raw = base64.urlsafe_b64decode(value.encode()).decode()
+        ts, rank, row_id = raw.split(":")
+        result = float(ts), int(rank), int(row_id)
+    except (ValueError, UnicodeDecodeError, binascii.Error):
+        return None
+
+    if result[1] not in EVENT_RANK.values() or result[2] <= 0:
+        return None
+
+    # Reject timestamps that cannot be turned into a real datetime.
+    try:
+        datetime.fromtimestamp(result[0], tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+    return result
+
+
+def _events_before_cursor(
+    check: Check,
+    page_limit: int,
+    cursor: tuple[float, int, int] | None,
+) -> tuple[
+    list[Notification | WithAnnotations[Ping, PingAnnotations] | Flip],
+    tuple[float, int, int] | None,
+]:
+    """Return one page of a check's events using keyset (cursor) pagination.
+
+    Events are read in the same global order as _get_events(): newest first,
+    flips after pings/notifications at an equal timestamp. When `cursor` is
+    None the most recent events are returned; otherwise only events that
+    sort strictly before the cursor are returned.
+
+    The second return value is the cursor pointing at the last returned
+    event, or None when no events were returned. Passing it back on the
+    next call fetches the following page. Because the cursor embeds the
+    immutable ordering key, inserts and deletes between calls cannot cause
+    the same page to repeat events or skip over events.
+    """
+    # Fetch a few extra rows per source so that, after merging and applying
+    # the cursor, we still have enough rows to fill a full page.
+    fetch_limit = page_limit + 1
+
+    pq = check.visible_pings.order_by("-created", "-id")
+    pq = pq.defer("body_raw")
+    pq = pq.annotate(
+        body_raw_preview=Substr("body_raw", 1, 151, output_field=BinaryField())
+    )
+
+    aq = check.notification_set.order_by("-created", "-id")
+    aq = aq.filter(check_status="down").select_related("channel")
+
+    fq = check.flip_set.order_by("-created", "-id")
+
+    if cursor is not None:
+        ts, _rank, _row_id = cursor
+        cutoff = datetime.fromtimestamp(ts, tz=timezone.utc)
+        # Every event strictly older than the cutoff sorts before the cursor
+        # regardless of its type. Same-timestamp rows are filtered in Python
+        # below, where the (rank, id) tie-breaker is available.
+        pq = pq.filter(created__lte=cutoff)
+        aq = aq.filter(created__lte=cutoff)
+        fq = fq.filter(created__lte=cutoff)
+
+    pings = list(pq[:fetch_limit])
+    prepare_durations(pings)
+    alerts = list(aq[:fetch_limit])
+    flips = list(fq[:fetch_limit])
+
+    events = pings + alerts + flips
+    # Sort by the full, unique ordering key (newest first).
+    events.sort(key=_event_key, reverse=True)
+
+    if cursor is not None:
+        events = [event for event in events if _event_key(event) < cursor]
+
+    page = events[:page_limit]
+    next_cursor = _event_key(page[-1]) if page else None
+    return page, next_cursor
+
+
 @login_required
 def log(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
     check, _rw = _get_check_for_user(request, code, preload_owner_profile=True)
@@ -1433,6 +1560,51 @@ def log_events(request: HttpRequest, code: UUID) -> HttpResponse:
         # to specify "return any events after *this* point".
         response["X-Last-Event-Timestamp"] = str(events[0].created.timestamp())
     return response
+
+
+# How many events a single page of the "Recent Events" panel on the My Checks
+# page contains.
+CHECK_EVENTS_PAGE_LIMIT = 20
+
+
+def check_events(request: HttpRequest, code: UUID) -> HttpResponse:
+    """Return one page of a check's recent events for the My Checks page.
+
+    The endpoint is stateless and pages with an opaque, stable cursor
+    (see _events_before_cursor). Every request therefore resolves against
+    the current contents of the event log: re-login, a second browser tab
+    or simply re-opening the panel all see the same events for the same
+    cursor, and inserts/deletes cannot duplicate or skip rows on a page.
+    """
+    if not request.user.is_authenticated:
+        return HttpResponseForbidden()
+
+    check, _rw = _get_check_for_user(request, code, preload_owner_profile=True)
+
+    raw_cursor = request.GET.get("cursor")
+    cursor = None
+    if raw_cursor:
+        cursor = _decode_cursor(raw_cursor)
+        if cursor is None:
+            return HttpResponseBadRequest("Invalid cursor")
+
+    events, next_cursor = _events_before_cursor(
+        check, CHECK_EVENTS_PAGE_LIMIT, cursor
+    )
+
+    html = EVENTS_TMPL.render({"check": check, "events": events})
+    return JsonResponse(
+        {
+            # Rendered rows, or the explicit empty-list message when the
+            # current page has no events. The client distinguishes this
+            # successful empty result from a failed request by HTTP status.
+            "events": html,
+            # True only when this page was a full page, i.e. there may be
+            # further, older events to page into.
+            "has_more": len(events) == CHECK_EVENTS_PAGE_LIMIT,
+            "next_cursor": _encode_cursor(next_cursor) if next_cursor else None,
+        }
+    )
 
 
 def contact_vcf(request: HttpRequest) -> HttpResponse:

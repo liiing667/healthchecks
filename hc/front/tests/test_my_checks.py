@@ -208,3 +208,20 @@ class MyChecksTestCase(BaseTestCase):
 
         self.assertContains(r, 'data-timeout="123"')
         self.assertContains(r, 'data-grace="456"')
+
+    def test_it_renders_expandable_recent_events_panel(self) -> None:
+        self.client.login(username="alice@example.org", password="password")
+        r = self.client.get(self.url)
+
+        # An expand toggle with a stable events endpoint
+        self.assertContains(r, 'class="btn expand-events"')
+        self.assertContains(
+            r, f'data-events-url="/checks/{self.check.code}/events/"'
+        )
+        # A collapsed panel carrying explicit loading/error/empty states
+        self.assertContains(r, 'class="check-events-row"')
+        self.assertContains(r, "check-events-loading")
+        self.assertContains(r, "check-events-error")
+        self.assertContains(r, "check-events-body")
+        # The panel starts collapsed
+        self.assertContains(r, 'aria-expanded="false"')

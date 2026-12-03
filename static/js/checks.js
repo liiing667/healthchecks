@@ -181,6 +181,14 @@ $(function () {
             $("#checks-table tr.checks-row").each(applySingle);
         }
 
+        // The expandable event panel belongs to the preceding check row:
+        // mirror its filtered visibility, while preserving the panel's own
+        // collapsed/expanded state (the `hidden` attribute).
+        $("#checks-table tr.checks-row").each(function () {
+            var eventsRow = $(this).next("tr.check-events-row");
+            eventsRow.css("display", this.style.display === "none" ? "none" : "");
+        });
+
         $("#checks-table").toggle(numVisible > 0);
         $("#no-checks").toggle(numVisible == 0);
     }

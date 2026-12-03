@@ -119,12 +119,43 @@
             <div class="last-ping">{% include "front/last_ping_cell.html" with check=check %}</div>
         </td>
         <td class="actions">
+            <button
+                class="btn expand-events"
+                type="button"
+                data-events-url="{% url 'hc-check-events' check.code %}"
+                aria-expanded="false"
+                title="Show recent events">
+                <span class="ic-desc"></span>
+            </button>
             {% if rw %}
             <button class="btn pause" type="button">
                 <span class="ic-paused"></span>
             </button>
             {% endif %}
             <a href="{% url 'hc-details' check.code %}" class="btn" title="Show Details"><span class="ic-dots"></span></a>
+        </td>
+    </tr>
+    <tr
+        class="check-events-row"
+        data-check="{{ check.code }}"
+        data-events-url="{% url 'hc-check-events' check.code %}"
+        hidden>
+        <td></td>
+        <td colspan="6">
+            <div class="check-events" data-state="idle">
+                <div class="check-events-loading" hidden>
+                    <span class="spinner started"></span> Loading recent events&hellip;
+                </div>
+                <div class="check-events-error" hidden>
+                    Could not load recent events.
+                    <a href="#" class="retry-events">Try again</a>
+                </div>
+                <div class="check-events-body"></div>
+                <div class="check-events-pager" hidden>
+                    <a href="#" class="show-earlier-events">Show earlier events&hellip;</a>
+                    <a href="#" class="open-full-log" hidden>Open full event log&hellip;</a>
+                </div>
+            </div>
         </td>
     </tr>
     {% endfor %}
