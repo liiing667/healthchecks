@@ -3,7 +3,12 @@ __pycache__/
 .coverage
 .env
 .venv
+.uvcache/
+.pydeps/
+.pydeps6/
+.envrun/
 .zed
 hc.sqlite
 hc/local_settings.py
 static-collected
+test_*.sqlite

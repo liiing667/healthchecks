@@ -1,0 +1,135 @@
+{% extends "base_project.html" %}
+{% load static humanize %}
+
+{% block title %}Import batch {{ batch.code|truncatechars:8 }} — {{ project }}{% endblock %}
+
+{% block content %}
+<div class="row" data-import-result-page="1" data-batch-code="{{ batch.code }}">
+    <div class="col-sm-11 col-sm-offset-0 col-md-10 col-md-offset-1">
+        <h2>
+            Import result
+            <small>
+                <a href="{% url 'hc-import-checks' project.code %}">New import</a>
+                ·
+                <a href="{% url 'hc-checks' project.code %}">Back to checks</a>
+            </small>
+        </h2>
+
+        <div class="panel panel-default">
+            <div class="panel-body">
+                <p style="margin-bottom: 8px">
+                    Batch
+                    <code data-batch-id>{{ batch.code }}</code>
+                    {% if batch.batch_key %}
+                        · key <code>{{ batch.batch_key }}</code>
+                    {% endif %}
+                    {% if batch.source_name %}
+                        · source <strong>{{ batch.source_name }}</strong>
+                    {% endif %}
+                </p>
+                <p style="margin-bottom: 8px">
+                    Status:
+                    {% if batch.status == 'applied' %}
+                        <span class="label label-success" data-batch-status="applied">Applied</span>
+                    {% else %}
+                        <span class="label label-danger" data-batch-status="failed">Failed</span>
+                    {% endif %}
+                    conflict policy:
+                    <strong>{{ batch.get_conflict_policy_display }}</strong>
+                    · created {{ batch.created|naturaltime }}
+                    {% if batch.applied_at %}
+                        · applied {{ batch.applied_at|date:"Y-m-d H:i:s" }} UTC
+                    {% endif %}
+                </p>
+                <p style="margin-bottom: 0" data-batch-summary>
+                    <span class="label label-success">{{ batch.created_count }} created</span>
+                    <span class="label label-warning">{{ batch.updated_count }} updated</span>
+                    <span class="label label-default">{{ batch.skipped_count }} skipped</span>
+                    <span class="label label-info">{{ batch.total }} total</span>
+                </p>
+            </div>
+        </div>
+
+        {% if batch.status == 'failed' %}
+        <div class="alert alert-danger" data-batch-error="1">
+            <strong>The batch was not published.</strong>
+            The project's checks and channel links are unchanged because the
+            import runs in a single transaction.
+            {% if batch.error %}<br>{{ batch.error }}{% endif %}
+        </div>
+
+        <form method="post"
+              action="{% url 'hc-import-batch-retry' project.code batch.code %}"
+              style="margin-bottom: 16px"
+              data-import-retry-form="1">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-primary">Retry this batch</button>
+            <span class="text-muted">Re-runs the stored document with the same policy.</span>
+        </form>
+        {% endif %}
+
+        <div class="panel panel-default">
+            <div class="table-responsive">
+                <table class="table table-hover" data-import-items-table="1">
+                    <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>Slug</th>
+                        <th>Name</th>
+                        <th>Outcome</th>
+                        <th>Check detail</th>
+                        <th>Channels</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    {% for item in items %}
+                    <tr data-item-index="{{ item.index }}">
+                        <td>{{ item.index|add:1 }}</td>
+                        <td><code>{{ item.slug }}</code></td>
+                        <td>{{ item.name|default:"—" }}</td>
+                        <td>
+                            {% if item.action == 'created' %}
+                            <span class="label label-success" data-item-action="created">Created</span>
+                            {% elif item.action == 'updated' %}
+                            <span class="label label-warning" data-item-action="updated">Updated</span>
+                            {% elif item.action == 'skipped' %}
+                            <span class="label label-default" data-item-action="skipped">Skipped</span>
+                            {% else %}
+                            <span class="label label-danger" data-item-action="error">Error</span>
+                            {% endif %}
+                            {% if item.error %}<div class="text-danger small">{{ item.error }}</div>{% endif %}
+                            {% if item.message %}<div class="text-danger small">{{ item.message }}</div>{% endif %}
+                        </td>
+                        <td>
+                            {% if item.check_code %}
+                            <a href="{% url 'hc-details' item.check_code %}"
+                               data-check-detail-link="{{ item.check_code }}">
+                                View check
+                            </a>
+                            {% else %}
+                            <span class="text-muted">—</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% for channel in item.channels %}
+                            <span class="label label-info">{{ channel }}</span>
+                            {% empty %}
+                            <span class="text-muted">none</span>
+                            {% endfor %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <p class="text-muted">
+            This result is stored on the server and is identical for the project
+            list, each check detail page and any other browser window or session
+            that opens this batch link. Re-running the same batch key replays this
+            result; re-importing the same slugs with “Skip existing” changes nothing.
+        </p>
+    </div>
+</div>
+{% endblock %}

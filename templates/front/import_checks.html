@@ -1,0 +1,341 @@
+{% extends "base_project.html" %}
+{% load static %}
+
+{% block title %}Import Checks — {{ project }}{% endblock %}
+
+{% block content %}
+<div class="row" data-import-page="1">
+    <div class="col-sm-10 col-sm-offset-1 col-md-8 col-md-offset-2">
+        <h2>
+            Import checks
+            <small>
+                <a href="{% url 'hc-checks' project.code %}">back to {{ project }} checks</a>
+            </small>
+        </h2>
+
+        <p class="text-muted">
+            Import a group of check definitions from an existing configuration.
+            Slugs, schedules and notification channel references are validated
+            <strong>before</strong> anything is written. The whole batch is then
+            created in a single transaction: if any item fails, the project stays
+            exactly as it was. Re-importing the same definitions never creates
+            duplicate checks.
+        </p>
+
+        {% if form_error %}
+        <div class="alert alert-danger" data-import-error="1">
+            <strong>Import not applied:</strong> {{ form_error }}
+            {% if failed_batch %}
+                <br>
+                <a class="btn btn-default btn-xs"
+                   href="{% url 'hc-import-batch' project.code failed_batch.code %}">
+                    View failed batch &amp; retry
+                </a>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        {% if plan and not plan.valid %}
+        <div class="alert alert-danger" data-import-validation-errors="1">
+            <strong>{{ plan.errors|length }} item(s) failed validation.</strong>
+            No checks were created. Fix the document and validate again.
+        </div>
+        {% endif %}
+
+        <form method="post"
+              enctype="multipart/form-data"
+              action="{% url 'hc-import-checks' project.code %}"
+              data-import-form="1"
+              class="form-horizontal">
+            {% csrf_token %}
+
+            <div class="form-group">
+                <label class="col-sm-3 control-label" for="config_file">
+                    Configuration file
+                </label>
+                <div class="col-sm-9">
+                    <input type="file"
+                           id="config_file"
+                           name="config_file"
+                           accept=".json,application/json"
+                           class="form-control">
+                    <span class="help-block">
+                        Or paste the JSON document below. The file is read as UTF-8 JSON.
+                    </span>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label class="col-sm-3 control-label" for="config">
+                    Check definitions
+                </label>
+                <div class="col-sm-9">
+                    <textarea id="config"
+                              name="config"
+                              rows="14"
+                              class="form-control"
+                              spellcheck="false"
+                              placeholder='{"checks":[{"slug":"api-health","name":"API health","schedule":"*/5 * * * *","tz":"Asia/Shanghai","channels":["email-ops"]}]}'>{{ config_text }}</textarea>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label class="col-sm-3 control-label">Conflict policy</label>
+                <div class="col-sm-9">
+                    <label class="radio-inline">
+                        <input type="radio"
+                               name="conflict"
+                               value="skip"
+                               {% if policy != 'update' %}checked{% endif %}>
+                        Skip existing slugs
+                    </label>
+                    <label class="radio-inline">
+                        <input type="radio"
+                               name="conflict"
+                               value="update"
+                               {% if policy == 'update' %}checked{% endif %}>
+                        Update existing slugs
+                    </label>
+                    <span class="help-block">
+                        A conflict is a check with the same slug in this project.
+                        Channel references are always resolved inside this project;
+                        unknown or other-project channels reject the batch.
+                    </span>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label class="col-sm-3 control-label" for="batch_key">
+                    Batch key <span class="text-muted">(optional)</span>
+                </label>
+                <div class="col-sm-9">
+                    <input type="text"
+                           id="batch_key"
+                           name="batch_key"
+                           maxlength="128"
+                           class="form-control"
+                           value="{{ batch_key }}"
+                           placeholder="e.g. migration-2026-12-04">
+                    <span class="help-block">
+                        Re-submitting the same batch key replays the stored result
+                        instead of importing again.
+                    </span>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label class="col-sm-3 control-label" for="source_name">
+                    Source name <span class="text-muted">(optional)</span>
+                </label>
+                <div class="col-sm-9">
+                    <input type="text"
+                           id="source_name"
+                           name="source_name"
+                           maxlength="255"
+                           class="form-control"
+                           value="{{ source_name }}"
+                           placeholder="e.g. old-environment-export.json">
+                </div>
+            </div>
+
+            <div class="form-group">
+                <div class="col-sm-offset-3 col-sm-9">
+                    <label class="checkbox">
+                        <input type="checkbox"
+                               name="default_all_channels"
+                               value="on"
+                               {% if default_all_channels %}checked{% endif %}>
+                        For definitions without a <code>channels</code> reference,
+                        link all channels currently in this project
+                    </label>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <div class="col-sm-offset-3 col-sm-9">
+                    <button type="submit"
+                            name="stage"
+                            value="preview"
+                            class="btn btn-default"
+                            data-import-preview="1">
+                        Validate &amp; preview
+                    </button>
+                    <button type="submit"
+                            name="stage"
+                            value="apply"
+                            class="btn btn-primary"
+                            data-import-apply="1">
+                        Import in one transaction
+                    </button>
+                    <a class="btn btn-link" href="{% url 'hc-checks' project.code %}">
+                        Cancel
+                    </a>
+                </div>
+            </div>
+        </form>
+
+        {% if plan %}
+        <div class="panel panel-default" data-import-preview-result="1">
+            <div class="panel-heading">
+                <strong>Preview</strong>
+                — {{ plan.summary.created }} to create,
+                {{ plan.summary.updated }} to update,
+                {{ plan.summary.skipped }} to skip,
+                {{ plan.errors|length }} invalid
+            </div>
+            <div class="table-responsive">
+                <table class="table table-hover">
+                    <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>Slug</th>
+                        <th>Name</th>
+                        <th>Action</th>
+                        <th>Channels</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    {% for item in plan.items %}
+                    <tr data-preview-index="{{ item.index }}">
+                        <td>{{ item.index|add:1 }}</td>
+                        <td><code>{{ item.slug }}</code></td>
+                        <td>{{ item.spec.name|default:"—" }}</td>
+                        <td>
+                            {% if item.action == 'created' %}
+                            <span class="label label-success">Create</span>
+                            {% elif item.action == 'updated' %}
+                            <span class="label label-warning">Update</span>
+                            {% else %}
+                            <span class="label label-default">Skip</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% for channel in item.channels %}
+                                <span class="label label-info">{{ channel.name|default:channel.kind }}</span>
+                            {% empty %}
+                                <span class="text-muted">none</span>
+                            {% endfor %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                    {% for error in plan.errors %}
+                    <tr class="danger" data-preview-error-index="{{ error.index }}">
+                        <td>{{ error.index|add:1 }}</td>
+                        <td><code>{{ error.slug }}</code></td>
+                        <td colspan="3">{{ error.message }}</td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% if plan.valid %}
+            <div class="panel-footer">
+                The preview is valid. Click
+                <strong>“Import in one transaction”</strong> above to publish
+                the batch. Re-validating is safe and does not write anything.
+            </div>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        <div class="panel panel-default">
+            <div class="panel-heading"><strong>Document format</strong></div>
+            <div class="panel-body">
+                <pre style="max-height: 320px; overflow: auto;">{
+  "batch_id": "migration-2026-12-04",
+  "conflict": "skip",
+  "checks": [
+    {
+      "slug": "api-health",
+      "name": "API health check",
+      "schedule": "*/5 * * * *",
+      "tz": "Asia/Shanghai",
+      "tags": "prod api",
+      "channels": ["&lt;channel code UUID or exact name&gt;"]
+    },
+    {
+      "slug": "daily-report",
+      "name": "Daily report",
+      "timeout": 86400,
+      "grace": 3600,
+      "channels": ["email-ops"]
+    }
+  ]
+}</pre>
+                <p class="text-muted" style="margin-bottom:0">
+                    <code>channels</code> accepts channel UUIDs or exact channel
+                    names from this project, <code>"*"</code> for all channels,
+                    or <code>""</code> for none. Cron expressions and OnCalendar
+                    expressions are validated with the same rules as the check forms.
+                </p>
+            </div>
+        </div>
+
+        {% if channels %}
+        <div class="panel panel-default" data-import-channels="1">
+            <div class="panel-heading"><strong>Channels in this project</strong></div>
+            <div class="table-responsive">
+                <table class="table table-condensed" style="margin-bottom:0">
+                    <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Kind</th>
+                        <th>Code (use as a channel reference)</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    {% for channel in channels %}
+                    <tr data-channel-code="{{ channel.code }}">
+                        <td>{{ channel.name|default:"(unnamed)" }}</td>
+                        <td>{{ channel.kind }}</td>
+                        <td><code>{{ channel.code }}</code></td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if batches %}
+        <div class="panel panel-default" data-import-batches-history="1">
+            <div class="panel-heading"><strong>Recent import batches</strong></div>
+            <table class="table table-hover" style="margin-bottom:0">
+                <thead>
+                <tr>
+                    <th>Batch</th>
+                    <th>Source</th>
+                    <th>Policy</th>
+                    <th>Result</th>
+                    <th>When</th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for batch in batches %}
+                <tr>
+                    <td>
+                        <a href="{% url 'hc-import-batch' project.code batch.code %}">
+                            <code>{{ batch.code|truncatechars:13 }}</code>
+                        </a>
+                    </td>
+                    <td>{{ batch.source_name|default:"—" }}</td>
+                    <td>{{ batch.get_conflict_policy_display }}</td>
+                    <td>
+                        {% if batch.status == 'applied' %}
+                        <span class="label label-success">
+                            {{ batch.created_count }}+ / {{ batch.updated_count }}~ / {{ batch.skipped_count }}=
+                        </span>
+                        {% else %}
+                        <span class="label label-danger">failed</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ batch.created|date:"Y-m-d H:i" }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

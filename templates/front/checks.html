@@ -145,6 +145,12 @@
         {% if num_available <= 0 %}disabled{% endif %}>
             Add Check
         </button>
+    <a class="btn btn-default"
+       href="{% url 'hc-import-checks' project.code %}"
+       data-import-entry="1"
+       title="Batch import check definitions from a JSON configuration">
+        Import Checks
+    </a>
     {% endif %}
 </div>
 
@@ -171,6 +177,11 @@
                 {% if num_available <= 0 %}disabled{% endif %}>
                     Add Check
             </button>
+            <a class="btn btn-default"
+               href="{% url 'hc-import-checks' project.code %}"
+               data-import-entry="1">
+                Import Checks
+            </a>
             {% endif %}
         </div>
     </div>

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import email
+import json
 import logging
 import os
 import re
@@ -10,7 +11,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from datetime import timedelta as td
 from itertools import islice
-from typing import TypedDict, cast
+from typing import Any, TypedDict, cast
 from urllib.parse import urlencode, urlparse
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -47,11 +48,13 @@ from hc.api.models import (
     Channel,
     Check,
     Flip,
+    ImportBatch,
     Notification,
     Ping,
     prepare_durations,
 )
 from hc.front import forms
+from hc.front import imports as import_svc
 from hc.front.templatetags.hc_extras import (
     down_title,
     num_down_title,
@@ -553,6 +556,276 @@ def add_check(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
     url = reverse("hc-checks", args=[project.code])
     url += _get_referer_qs(request)  # Preserve selected tags and search
     return redirect(url)
+
+
+@login_required
+def import_checks(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
+    """Bulk import check definitions: page, JSON API and form entry."""
+    project, rw = _get_project_for_user(request, code)
+
+    if request.method == "GET":
+        return _render_import_page(request, project, rw)
+
+    if not rw:
+        raise PermissionDenied()
+
+    if "application/json" in (request.content_type or ""):
+        return _import_checks_json(request, project)
+
+    return _import_checks_form(request, project)
+
+
+def _import_page_context(project: Project) -> dict[str, Any]:
+    return {
+        "project": project,
+        "channels": list(project.channel_set.order_by("name", "created")),
+        "batches": list(project.import_batches.order_by("-created")[:20]),
+    }
+
+
+def _render_import_page(
+    request: AuthenticatedHttpRequest,
+    project: Project,
+    rw: bool,
+    *,
+    config_text: str = "",
+    policy: str = import_svc.POLICY_SKIP,
+    batch_key: str = "",
+    source_name: str = "",
+    default_all_channels: bool = False,
+    plan: import_svc.ImportPlan | None = None,
+    form_error: str = "",
+    failed_batch: ImportBatch | None = None,
+    status: int = 200,
+) -> HttpResponse:
+    ctx = _import_page_context(project)
+    ctx.update(
+        {
+            "page": "checks",
+            "rw": rw,
+            "config_text": config_text,
+            "policy": policy,
+            "batch_key": batch_key,
+            "source_name": source_name,
+            "default_all_channels": default_all_channels,
+            "plan": plan,
+            "form_error": form_error,
+            "failed_batch": failed_batch,
+        }
+    )
+    return render(request, "front/import_checks.html", ctx, status=status)
+
+
+def _import_checks_json(
+    request: AuthenticatedHttpRequest, project: Project
+) -> JsonResponse:
+    try:
+        raw = json.loads(request.body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return JsonResponse(
+            {"ok": False, "error": f"Invalid JSON document: {exc}"}, status=400
+        )
+
+    if not isinstance(raw, dict):
+        return JsonResponse(
+            {"ok": False, "error": "Import document must be a JSON object."},
+            status=400,
+        )
+
+    try:
+        document = import_svc.parse_document(raw)
+        options = import_svc.extract_options(raw)
+    except import_svc.ImportDocumentError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    if options["dry_run"]:
+        plan = import_svc.build_plan(
+            project,
+            document,
+            options["policy"],
+            default_all_channels=options["default_all_channels"],
+        )
+        return JsonResponse(
+            {"ok": plan.valid, "preview": True, "plan": plan.to_dict()}, status=200
+        )
+
+    batch = import_svc.import_document(
+        project=project,
+        user=request.user,
+        document=document,
+        policy=options["policy"],
+        batch_key=options["batch_key"],
+        source_name=options["source_name"],
+        default_all_channels=options["default_all_channels"],
+    )
+    data = batch.to_dict()
+    replayed = bool(getattr(batch, "replayed", False))
+
+    if batch.status == ImportBatch.Status.FAILED:
+        first_message = batch.error or "Import validation failed"
+        if (
+            isinstance(batch.result, list)
+            and batch.result
+            and isinstance(batch.result[0], dict)
+            and batch.result[0].get("message")
+        ):
+            first_message = str(batch.result[0]["message"])
+        return JsonResponse(
+            {
+                "ok": False,
+                "replayed": False,
+                "error": first_message,
+                "errors": batch.result,
+                "batch": data,
+            },
+            status=400,
+        )
+
+    status_code = 201 if batch.created_count > 0 and not replayed else 200
+    return JsonResponse(
+        {
+            "ok": True,
+            "replayed": replayed,
+            "batch": data,
+            "summary": {
+                "total": batch.total,
+                "created": batch.created_count,
+                "updated": batch.updated_count,
+                "skipped": batch.skipped_count,
+            },
+        },
+        status=status_code,
+    )
+
+
+def _import_checks_form(
+    request: AuthenticatedHttpRequest, project: Project
+) -> HttpResponse:
+    config_text = request.POST.get("config", "")
+    source_name = request.POST.get("source_name", "")
+    batch_key = request.POST.get("batch_key", "")
+    policy = request.POST.get("conflict", import_svc.POLICY_SKIP)
+    if policy not in import_svc.VALID_POLICIES:
+        policy = import_svc.POLICY_SKIP
+    default_all_channels = request.POST.get("default_all_channels") == "on"
+    stage = request.POST.get("stage", "apply")
+
+    uploaded = request.FILES.get("config_file")
+    if uploaded is not None:
+        try:
+            config_text = uploaded.read().decode("utf-8")
+        except UnicodeDecodeError:
+            return _render_import_page(
+                request,
+                project,
+                True,
+                config_text=config_text,
+                policy=policy,
+                batch_key=batch_key,
+                source_name=source_name,
+                default_all_channels=default_all_channels,
+                form_error="The uploaded file is not valid UTF-8 JSON.",
+                status=400,
+            )
+        source_name = source_name or uploaded.name
+
+    try:
+        document = import_svc.parse_document(config_text)
+    except import_svc.ImportDocumentError as exc:
+        return _render_import_page(
+            request,
+            project,
+            True,
+            config_text=config_text,
+            policy=policy,
+            batch_key=batch_key,
+            source_name=source_name,
+            default_all_channels=default_all_channels,
+            form_error=str(exc),
+            status=400,
+        )
+
+    if stage == "preview":
+        plan = import_svc.build_plan(
+            project,
+            document,
+            policy,
+            default_all_channels=default_all_channels,
+        )
+        return _render_import_page(
+            request,
+            project,
+            True,
+            config_text=config_text,
+            policy=policy,
+            batch_key=batch_key,
+            source_name=source_name,
+            default_all_channels=default_all_channels,
+            plan=plan,
+        )
+
+    batch = import_svc.import_document(
+        project=project,
+        user=request.user,
+        document=document,
+        policy=policy,
+        batch_key=batch_key,
+        source_name=source_name,
+        default_all_channels=default_all_channels,
+    )
+
+    if batch.status == ImportBatch.Status.FAILED:
+        return _render_import_page(
+            request,
+            project,
+            True,
+            config_text=config_text,
+            policy=policy,
+            batch_key=batch_key,
+            source_name=source_name,
+            default_all_channels=default_all_channels,
+            form_error=batch.error or "Import failed; the project was not changed.",
+            failed_batch=batch,
+            status=400,
+        )
+
+    messages.success(
+        request,
+        "Import finished: "
+        f"{batch.created_count} created, {batch.updated_count} updated, "
+        f"{batch.skipped_count} skipped.",
+    )
+    return redirect("hc-import-batch", code=project.code, batch_code=batch.code)
+
+
+@login_required
+def import_batch_result(
+    request: AuthenticatedHttpRequest, code: UUID, batch_code: UUID
+) -> HttpResponse:
+    project, _rw = _get_project_for_user(request, code)
+    batch = get_object_or_404(ImportBatch, code=batch_code, project=project)
+
+    accepts_json = "application/json" in (request.META.get("HTTP_ACCEPT") or "")
+    if accepts_json or request.GET.get("format") == "json":
+        return JsonResponse(batch.to_dict())
+
+    return render(
+        request,
+        "front/import_batch_result.html",
+        {"page": "checks", "project": project, "batch": batch, "items": batch.result},
+    )
+
+
+@require_POST
+@login_required
+def import_batch_retry(
+    request: AuthenticatedHttpRequest, code: UUID, batch_code: UUID
+) -> HttpResponse:
+    project = _get_rw_project_for_user(request, code)
+    batch = get_object_or_404(ImportBatch, code=batch_code, project=project)
+    import_svc.retry_batch(batch, request.user)
+    messages.success(request, "Import batch retried.")
+    return redirect("hc-import-batch", code=project.code, batch_code=batch.code)
 
 
 @require_POST

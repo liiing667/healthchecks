@@ -1337,6 +1337,83 @@ class Channel(models.Model):
         return NtfyConf.model_validate_json(self.value, strict=True)
 
 
+class ImportBatch(models.Model):
+    """A persisted, retryable batch import of check definitions into a project.
+
+    The batch row is the durable identity of one import attempt. The per-item
+    outcome snapshot makes the result observable from the project list, the
+    check detail pages and any second browser window after a restart.
+    """
+
+    class Status(models.TextChoices):
+        APPLIED = "applied", "Applied"
+        FAILED = "failed", "Failed"
+
+    class Policy(models.TextChoices):
+        SKIP = "skip", "Skip existing"
+        UPDATE = "update", "Update existing"
+
+    code = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
+    project = models.ForeignKey(Project, models.CASCADE, related_name="import_batches")
+    created_by = models.ForeignKey(
+        User, models.SET_NULL, null=True, blank=True, related_name="import_batches"
+    )
+    # Optional caller-supplied idempotency key. Re-submitting the same key for
+    # the same project replays the stored result instead of creating checks.
+    batch_key = models.CharField(max_length=128, blank=True, db_index=True)
+    source_name = models.CharField(max_length=255, blank=True)
+    conflict_policy = models.CharField(
+        max_length=10, choices=Policy.choices, default=Policy.SKIP
+    )
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.APPLIED)
+
+    total = models.IntegerField(default=0)
+    created_count = models.IntegerField(default=0)
+    updated_count = models.IntegerField(default=0)
+    skipped_count = models.IntegerField(default=0)
+
+    # The original import document, kept so a failed batch can be retried.
+    payload = models.JSONField(default=dict)
+    # Per-item outcomes and/or validation errors.
+    result = models.JSONField(default=list)
+    error = models.TextField(blank=True)
+
+    created = models.DateTimeField(default=now)
+    applied_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["project", "created"], name="api_importbatch_proj_created"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["project", "batch_key"],
+                condition=~models.Q(batch_key=""),
+                name="api_importbatch_project_key_uniq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"ImportBatch {self.code} for project {self.project_id}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "batch_id": str(self.code),
+            "batch_key": self.batch_key,
+            "project_code": str(self.project.code),
+            "status": self.status,
+            "conflict_policy": self.conflict_policy,
+            "total": self.total,
+            "created_count": self.created_count,
+            "updated_count": self.updated_count,
+            "skipped_count": self.skipped_count,
+            "error": self.error,
+            "created": self.created.isoformat() if self.created else None,
+            "applied_at": self.applied_at.isoformat() if self.applied_at else None,
+            "items": self.result,
+        }
+
+
 class Notification(models.Model):
     code = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
     # owner is null for test notifications, produced by the "Test!" button
