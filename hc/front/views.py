@@ -832,8 +832,12 @@ def ping_body(request: AuthenticatedHttpRequest, code: UUID, n: int) -> HttpResp
 def pause(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
     check = _get_rw_check_for_user(request, code)
 
+    is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
+
     # Return early, without creating a flip object, if the check is already paused
     if check.status == "paused":
+        if is_ajax:
+            return HttpResponse()
         return redirect("hc-details", code)
 
     # Track the status change for correct downtime calculation in Check.downtimes()
@@ -849,7 +853,7 @@ def pause(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
     check.project.update_next_nag_dates()
 
     # Don't redirect after an AJAX request:
-    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+    if is_ajax:
         return HttpResponse()
 
     return redirect("hc-details", code)
@@ -859,7 +863,11 @@ def pause(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
 @login_required
 def resume(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
     check = _get_rw_check_for_user(request, code)
+    is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
+
     if check.status != "paused":
+        if is_ajax:
+            return HttpResponseBadRequest("Check is not paused.")
         return HttpResponseBadRequest()
 
     check.create_flip("new", mark_as_processed=True)
@@ -869,6 +877,9 @@ def resume(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
     check.last_ping = None
     check.alert_after = None
     check.save(update_fields=("status", "last_start", "last_ping", "alert_after"))
+
+    if is_ajax:
+        return HttpResponse()
 
     return redirect("hc-details", code)
 

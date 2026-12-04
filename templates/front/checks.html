@@ -148,6 +148,56 @@
     {% endif %}
 </div>
 
+{% if rw %}
+<div
+    id="batch-toolbar"
+    class="batch-toolbar"
+    data-testid="batch-toolbar"
+    aria-label="Batch check actions">
+    <div class="batch-toolbar-summary">
+        <span id="batch-selection-count" data-testid="batch-selection-count">
+            0 visible checks selected
+        </span>
+        <span id="batch-hidden-selection-note" class="batch-hidden-note" hidden></span>
+    </div>
+    <div class="batch-toolbar-actions">
+        <button
+            type="button"
+            id="batch-pause-btn"
+            class="btn btn-default batch-action"
+            data-batch-action="pause"
+            data-testid="batch-pause"
+            disabled>
+            <span class="ic-paused" aria-hidden="true"></span>
+            Pause selected
+        </button>
+        <button
+            type="button"
+            id="batch-resume-btn"
+            class="btn btn-default batch-action"
+            data-batch-action="resume"
+            data-testid="batch-resume"
+            disabled>
+            <span class="ic-new" aria-hidden="true"></span>
+            Resume selected
+        </button>
+        <button
+            type="button"
+            id="batch-clear-btn"
+            class="btn btn-link batch-clear"
+            data-testid="batch-clear"
+            disabled>
+            Clear selection
+        </button>
+    </div>
+</div>
+<div
+    id="batch-results"
+    class="batch-results"
+    data-testid="batch-results"
+    aria-live="polite"
+    aria-label="Batch operation results"></div>
+{% endif %}
 
 <div class="row">
     <div class="col-sm-12">
@@ -237,6 +287,7 @@
 <script src="{% static 'js/dates.js' %}"></script>
 <script src="{% static 'js/ping_details.js' %}"></script>
 <script src="{% static 'js/checks.js' %}"></script>
+<script src="{% static 'js/batch-checks.js' %}"></script>
 <script src="{% static 'js/add-check-modal.js' %}"></script>
 <script src="{% static 'js/slug-suggestions.js' %}"></script>
 {% endcompress %}

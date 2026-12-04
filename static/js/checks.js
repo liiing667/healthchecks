@@ -183,6 +183,10 @@ $(function () {
 
         $("#checks-table").toggle(numVisible > 0);
         $("#no-checks").toggle(numVisible == 0);
+
+        // Let the batch selection UI recompute which checkboxes are currently
+        // visible after tag/search/status filtering or status refreshes.
+        document.dispatchEvent(new CustomEvent("hc:checks-filtered"));
     }
 
     // User clicks on tags: apply filters
@@ -340,6 +344,9 @@ $(function () {
     if (statusUrl) {
         adaptiveSetInterval(refreshStatus);
     }
+
+    // Batch operations ask the existing status poller to reconcile immediately.
+    window.hcRefreshCheckStatus = refreshStatus;
 
     // Configure TomSelect for entering tags
     function divToOption() {

@@ -6,7 +6,17 @@
     data-status-url="{% url 'hc-status' project.code %}"
     data-profile-tz="{{ profile_tz }}">
     <tr>
-        <th></th>
+        <th class="select-column">
+            {% if rw %}
+            <input
+                type="checkbox"
+                id="select-all-visible"
+                class="select-all-check"
+                data-testid="select-all-visible"
+                aria-label="Select all visible checks"
+                title="Select all visible checks">
+            {% endif %}
+        </th>
         <th class="th-name">
             {% if sort == "name" %}
             <a href="{% sort_url '-name' %}" data-toggle="tooltip" class="sort-name" data-sort-value="-name">
@@ -62,7 +72,17 @@
     </tr>
     {% for check in checks %}
     <tr id="{{ check.code }}" class="checks-row" {% if check in hidden_checks %}style="display: none"{% endif %}>
-        <td>
+        <td class="status-cell">
+            {% if rw %}
+            <label class="row-select" title="Select this check">
+                <input
+                    type="checkbox"
+                    class="row-check"
+                    data-testid="row-check"
+                    data-code="{{ check.code }}"
+                    aria-label="Select {{ check.name|default:'unnamed' }}">
+            </label>
+            {% endif %}
             <span class="status ic-{{ check.cached_status }}" data-toggle="tooltip"></span>
             <div class="spinner {% if check.last_start %}started{% endif %}"></div>
         </td>
