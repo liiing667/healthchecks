@@ -22,6 +22,16 @@ urlpatterns = [
         views.check_token,
         name="hc-check-token",
     ),
+    path(
+        "accounts/invitations/<uuid:code>/",
+        views.invitation,
+        name="hc-accept-invitation",
+    ),
+    path(
+        "accounts/invitations/<uuid:code>/accept/",
+        views.invitation,
+        name="hc-accept-invitation-accept",
+    ),
     path("accounts/profile/", views.profile, name="hc-profile"),
     path("accounts/profile/appearance/", views.appearance, name="hc-appearance"),
     path(

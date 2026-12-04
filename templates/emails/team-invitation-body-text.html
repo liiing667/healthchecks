@@ -1,0 +1,25 @@
+{% load hc_extras %}
+{% block content %}Hello,
+
+{{ invitation.invited_by.email|default:invitation.project.owner.email }} invited you to join the {% site_name %} project "{{ invitation.project }}".
+
+Your access level will be: {{ invitation.get_role_display }}.
+
+{% if invitation.role == "r" %}You will be able to view the project's existing monitoring checks, but not modify them.
+{% elif invitation.role == "m" %}You will be able to manage checks and integrations and invite or remove other members.
+{% else %}You will be able to manage the project's existing monitoring checks and set up new ones.
+{% endif %}
+
+To review and accept the invitation, please open the link below:
+
+{{ button_url }}
+
+The invitation only creates your project membership after you accept. If the administrator resends the invitation, this link and all older invitation links stop working; the newest email contains the only valid link.
+
+Thanks,
+The {% site_name %} Team
+
+P.S. Need help getting started? Check out our help documentation
+at {% site_root %}{% url 'hc-docs' %}
+Or, just reply to this email with any questions or issues you have.
+{% endblock %}

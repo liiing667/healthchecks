@@ -35,7 +35,14 @@ from django.views.decorators.http import require_POST
 from hc.accounts import forms
 from hc.accounts.decorators import require_sudo_mode
 from hc.accounts.http import AuthenticatedHttpRequest
-from hc.accounts.models import Credential, Member, Profile, Project
+from hc.accounts.models import (
+    Credential,
+    Invitation,
+    InvitationNotPending,
+    Member,
+    Profile,
+    Project,
+)
 from hc.api.models import Channel, Check, TokenBucket
 from hc.lib.tz import all_timezones
 from hc.lib.webauthn import CreateHelper, GetHelper
@@ -284,6 +291,50 @@ def check_token(
     return redirect("hc-login")
 
 
+def invitation(request: HttpRequest, code: UUID) -> HttpResponse:
+    """Show an invitation and create the membership only after explicit accept."""
+    invitation_obj = get_object_or_404(Invitation, code=code)
+    accepted_member: Member | None = None
+    accepted = False
+    error = ""
+
+    if request.method == "POST" and "accept_invitation" in request.POST:
+        try:
+            accepted_member = invitation_obj.accept()
+        except InvitationNotPending:
+            invitation_obj.refresh_from_db()
+            error = "This invitation has already been used, revoked, or replaced."
+        else:
+            invitation_obj.refresh_from_db()
+            accepted = True
+            assert accepted_member is not None
+            user = accepted_member.user
+
+            # A browser that already has a session (for example the administrator's
+            # window) should keep that session. Anonymous recipients are signed in
+            # after proving possession of the invitation email link.
+            if request.user.is_authenticated:
+                return redirect("hc-project-settings", code=invitation_obj.project.code)
+
+            profile = Profile.objects.for_user(user)
+            has_second_factor = user.credentials.exists() or bool(profile.totp)
+            if has_second_factor:
+                return _check_2fa(request, user)
+
+            auth_login(request, user, backend="hc.accounts.backends.EmailBackend")
+            return redirect("hc-project-settings", code=invitation_obj.project.code)
+
+    ctx = {
+        "page": "invitation",
+        "invitation": invitation_obj,
+        "project": invitation_obj.project,
+        "accepted": accepted,
+        "accepted_member": accepted_member,
+        "error": error,
+    }
+    return render(request, "accounts/invitation.html", ctx)
+
+
 @login_required
 def profile(request: AuthenticatedHttpRequest) -> HttpResponse:
     profile = request.profile
@@ -424,17 +475,78 @@ def project(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
                     if not TokenBucket.authorize_invite(request.user):
                         return render(request, "try_later.html")
 
-                try:
-                    user = User.objects.get(email=email)
-                except User.DoesNotExist:
-                    user = _make_user(email, with_project=False)
-
-                if project.invite(user, role=invite_form.cleaned_data["role"]):
-                    ctx["team_member_invited"] = email
-                    ctx["team_status"] = "success"
-                else:
+                already_member = (
+                    project.owner.email.lower() == email
+                    or Member.objects.filter(
+                        project=project, user__email__iexact=email
+                    ).exists()
+                )
+                if already_member:
                     ctx["team_member_duplicate"] = email
                     ctx["team_status"] = "info"
+                else:
+                    invitation = project.create_invitation(
+                        email,
+                        role=invite_form.cleaned_data["role"],
+                        invited_by=request.user,
+                    )
+                    ctx["team_member_invited"] = email
+                    ctx["team_invitation_id"] = invitation.id
+                    ctx["team_status"] = "success"
+
+        elif "resend_invitation" in request.POST:
+            if not is_manager:
+                return HttpResponseForbidden()
+
+            action_form = forms.InvitationActionForm(request.POST)
+            if not action_form.is_valid():
+                return HttpResponseBadRequest()
+
+            invitation_id = action_form.cleaned_data["invitation_id"]
+            invitation = get_object_or_404(
+                Invitation, id=invitation_id, project=project
+            )
+            if not invitation.is_pending():
+                ctx["team_invitation_not_pending"] = invitation.email
+                ctx["team_status"] = "info"
+            else:
+                # Resending uses the role from the current pending invitation and
+                # rotates the capability; every older link is superseded.
+                new_invitation = project.create_invitation(
+                    invitation.email,
+                    role=invitation.role,
+                    invited_by=request.user,
+                )
+                ctx["team_member_invited"] = invitation.email
+                ctx["team_invitation_id"] = new_invitation.id
+                ctx["team_status"] = "success"
+
+        elif "revoke_invitation" in request.POST:
+            if not is_manager:
+                return HttpResponseForbidden()
+
+            action_form = forms.InvitationActionForm(request.POST)
+            if not action_form.is_valid():
+                return HttpResponseBadRequest()
+
+            invitation_id = action_form.cleaned_data["invitation_id"]
+            email = action_form.cleaned_data["email"]
+            if invitation_id is not None:
+                invitation = get_object_or_404(
+                    Invitation, id=invitation_id, project=project
+                )
+            else:
+                invitation = get_object_or_404(
+                    Invitation,
+                    project=project,
+                    email=email,
+                    status=Invitation.Status.PENDING,
+                )
+
+            was_pending = invitation.revoke()
+            ctx["team_invitation_revoked"] = invitation.email
+            ctx["team_invitation_revoked_pending"] = was_pending
+            ctx["team_status"] = "info"
 
         elif "remove_team_member" in request.POST:
             if not is_manager:
@@ -539,6 +651,11 @@ def project(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
 
     mq = project.member_set.select_related("user").order_by("user__email")
     ctx["memberships"] = list(mq)
+    ctx["pending_invitations"] = list(
+        project.invitations.filter(status=Invitation.Status.PENDING)
+        .select_related("invited_by")
+        .order_by("created_at", "id")
+    )
     return render(request, "accounts/project.html", ctx)
 
 

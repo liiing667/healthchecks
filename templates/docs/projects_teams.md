@@ -21,7 +21,14 @@ You can manage each project's team from its Settings page:
 ![Team access section](IMG_URL/team_access.png)
 
 The user who created the project is listed as **Owner**. When you invite a user
-to the project, you can select one of the three roles for their membership:
+to the project, the invitation first enters a **Pending** state and the recipient
+does not appear in the member list yet. The recipient must open the invitation
+link and confirm; only then is a membership created with the role selected on the
+latest valid invitation. Resending an invitation generates a new link and
+invalidates older pending links. Revoking a pending invitation cancels that link;
+it never removes a person who has already accepted and become a member.
+
+You can select one of the three roles for an invitation:
 **Team Member** (what you usually want), **Manager** or **Read-only**.
 
 Team Members can:

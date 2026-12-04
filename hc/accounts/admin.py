@@ -17,7 +17,7 @@ from django.urls import reverse
 from django.utils.html import format_html
 from django_stubs_ext import WithAnnotations
 
-from hc.accounts.models import Credential, Profile, Project
+from hc.accounts.models import Credential, Invitation, Profile, Project
 from hc.api.models import Check
 
 Lookups = Iterable[tuple[str, str]]
@@ -290,6 +290,14 @@ class ProjectAdmin(ModelAdmin[Project]):
     def switch(self, obj: Project) -> str:
         url = reverse("hc-checks", args=[obj.code])
         return format_html("<a href='{}'>Show Checks</a>", url)
+
+
+@admin.register(Invitation)
+class InvitationAdmin(ModelAdmin[Invitation]):
+    list_display = ("email", "project", "role", "status", "created_at", "accepted_at")
+    list_filter = ("status", "role")
+    search_fields = ("email", "project__name", "project__owner__email")
+    readonly_fields = ("code", "created_at", "updated_at", "accepted_at", "resolved_at")
 
 
 class UserAnnotations(TypedDict):

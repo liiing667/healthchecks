@@ -14,7 +14,7 @@ from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.models import User
 from django.core.signing import BadSignature, TimestampSigner
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Q, QuerySet
 from django.db.models.functions import Lower
 from django.template.loader import render_to_string
@@ -498,6 +498,42 @@ class Project(models.Model):
             profile.send_instant_login_link(membership=m, redirect_url=checks_url)
         return True
 
+    def create_invitation(
+        self, email: str, role: str, invited_by: User | None = None
+    ) -> Invitation:
+        """Create a pending invitation and invalidate earlier links for the email.
+
+        The recipient is not a Member until Invitation.accept() completes.
+        """
+        email = email.lower()
+
+        with transaction.atomic():
+            # A resend is a new capability. Keep the old rows for audit, but make
+            # every previous pending link unusable.
+            self.invitations.filter(email=email, status=Invitation.Status.PENDING).update(
+                status=Invitation.Status.SUPERSEDED,
+                resolved_at=now(),
+                updated_at=now(),
+            )
+            invitation = Invitation.objects.create(
+                project=self,
+                email=email,
+                role=role,
+                invited_by=invited_by,
+                status=Invitation.Status.PENDING,
+            )
+
+        if settings.MAILERS:
+            emails.team_invitation(
+                email,
+                {
+                    "invitation": invitation,
+                    "button_text": "Accept invitation",
+                    "button_url": invitation.accept_url(),
+                },
+            )
+        return invitation
+
     def update_next_nag_dates(self) -> None:
         """Update next_nag_date on profiles of all members of this project."""
 
@@ -635,6 +671,129 @@ class Member(models.Model):
     @property
     def is_rw(self) -> bool:
         return self.role in (Member.Role.REGULAR, Member.Role.MANAGER)
+
+
+class InvitationError(Exception):
+    """Base class for invalid invitation state transitions."""
+
+
+class InvitationNotPending(InvitationError):
+    """The invitation has already been accepted, revoked, or superseded."""
+
+
+class Invitation(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        ACCEPTED = "accepted", "Accepted"
+        REVOKED = "revoked", "Revoked"
+        SUPERSEDED = "superseded", "Superseded"
+
+    # Reuse the project membership role choices for the invitation snapshot.
+    Role = Member.Role
+
+    # A random, unguessable capability. The current row/code is also invalidated
+    # when an admin resends or revokes the invitation.
+    code = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    project = models.ForeignKey(Project, models.CASCADE, related_name="invitations")
+    email = models.EmailField(max_length=254)
+    role = models.CharField(
+        max_length=1, choices=Member.Role.choices, default=Member.Role.REGULAR
+    )
+    invited_by = models.ForeignKey(
+        User, models.SET_NULL, null=True, blank=True, related_name="sent_invitations"
+    )
+    status = models.CharField(
+        max_length=12, choices=Status.choices, default=Status.PENDING, db_index=True
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    member = models.OneToOneField(
+        Member, models.SET_NULL, null=True, blank=True, related_name="invitation"
+    )
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(
+                fields=["project", "status"],
+                name="accounts_inv_proj_status_idx",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"Invitation for {self.email} to {self.project}"
+
+    def accept_url(self) -> str:
+        return absolute_reverse("hc-accept-invitation", args=[self.code])
+
+    def is_pending(self) -> bool:
+        return self.status == self.Status.PENDING
+
+    def accept(self) -> Member:
+        """Atomically claim and accept this invitation.
+
+        The conditional pending->accepted update is the linearization point:
+        only one concurrent acceptor can claim the invitation. A repeated
+        acceptance of an already accepted invitation returns its member.
+        """
+        timestamp = now()
+        with transaction.atomic():
+            claimed = Invitation.objects.filter(
+                pk=self.pk, status=self.Status.PENDING
+            ).update(
+                status=self.Status.ACCEPTED,
+                accepted_at=timestamp,
+                resolved_at=timestamp,
+                updated_at=timestamp,
+            )
+
+            if not claimed:
+                current = Invitation.objects.get(pk=self.pk)
+                if current.status == self.Status.ACCEPTED and current.member is not None:
+                    return current.member
+                raise InvitationNotPending(
+                    f"Invitation {current.code} is {current.status}"
+                )
+
+            invitation = Invitation.objects.get(pk=self.pk)
+            user = User.objects.filter(email__iexact=invitation.email).order_by("id").first()
+            if user is None:
+                user = User(username=str(uuid.uuid4())[:30], email=invitation.email)
+                user.set_unusable_password()
+                user.save()
+                Profile.objects.for_user(user)
+
+            # get_or_create makes a duplicate concurrent acceptance safe even if
+            # the database does not support row locking for SELECT FOR UPDATE.
+            member, _ = Member.objects.get_or_create(
+                project=invitation.project,
+                user=user,
+                defaults={"role": invitation.role},
+            )
+
+            Invitation.objects.filter(pk=self.pk).update(member=member)
+            return member
+
+    def revoke(self) -> bool:
+        """Atomically revoke a pending invitation.
+
+        Never deletes an existing Member; an accepted invitation is left alone.
+        """
+        with transaction.atomic():
+            updated = Invitation.objects.filter(
+                pk=self.pk, status=self.Status.PENDING
+            ).update(
+                status=self.Status.REVOKED,
+                resolved_at=now(),
+                updated_at=now(),
+            )
+            return bool(updated)
+
+
+# Descriptive alias for callers/tests that refer to the team invitation model.
+TeamInvitation = Invitation
 
 
 class Credential(models.Model):

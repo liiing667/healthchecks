@@ -1,0 +1,212 @@
+{% extends "base_bare.html" %}
+{% load hc_extras %}
+
+{% block title %}Accept invitation - {{ site_name }}{% endblock %}
+
+{% block content %}
+<main class="invitation-shell" id="invitation-page" data-status="{{ invitation.status }}">
+    <section class="invitation-card">
+        <p class="invitation-brand">{{ site_name }}</p>
+
+        {% if error %}
+        <div id="invitation-error" class="invitation-alert invitation-alert-warning">
+            {{ error }}
+        </div>
+        {% endif %}
+
+        {% if invitation.status == "pending" and not error %}
+        <h1>You're invited to {{ invitation.project }}</h1>
+        <p class="invitation-intro">
+            <strong id="invitation-inviter">
+                {{ invitation.invited_by.email|default:invitation.project.owner.email }}
+            </strong>
+            invited
+            <strong id="invitation-email">{{ invitation.email }}</strong>
+            to join this project as
+            <strong id="invitation-role">{{ invitation.get_role_display }}</strong>.
+        </p>
+
+        <p class="invitation-note">
+            Your project membership is created only after you confirm below.
+            Older invitation links are invalid after the administrator resends
+            the invitation or revokes it.
+        </p>
+
+        <form
+            id="accept-invitation-form"
+            method="post"
+            action="{% url 'hc-accept-invitation' invitation.code %}?next={% url 'hc-project-settings' invitation.project.code %}">
+            {% csrf_token %}
+            <input type="hidden" name="accept_invitation" value="1">
+            <button
+                id="accept-invitation-button"
+                class="invitation-button"
+                type="submit">
+                Accept invitation
+            </button>
+        </form>
+
+        <p class="invitation-secondary">
+            Already have an account? You can log in after accepting if required.
+        </p>
+
+        {% elif invitation.status == "accepted" %}
+        <div id="invitation-accepted">
+            <h1>Invitation accepted</h1>
+            <p>
+                <strong id="invitation-email">{{ invitation.email }}</strong>
+                is now a
+                <strong id="invitation-role">{{ invitation.get_role_display }}</strong>
+                member of <strong>{{ invitation.project }}</strong>.
+            </p>
+            <a
+                id="invitation-project-link"
+                class="invitation-button invitation-link-button"
+                href="{% url 'hc-project-settings' invitation.project.code %}">
+                Open Project Settings
+            </a>
+        </div>
+
+        {% elif invitation.status == "revoked" %}
+        <div id="invitation-invalid">
+            <h1>Invitation revoked</h1>
+            <p>
+                The invitation for <strong>{{ invitation.email }}</strong> was
+                revoked by an administrator. It cannot be accepted.
+            </p>
+            <a class="invitation-link" href="{% url 'hc-login' %}">Go to log in</a>
+        </div>
+
+        {% else %}
+        <div id="invitation-invalid">
+            <h1>Invitation link no longer valid</h1>
+            <p>
+                A newer invitation was sent to <strong>{{ invitation.email }}</strong>.
+                Please use the link in the newest email.
+            </p>
+            <a class="invitation-link" href="{% url 'hc-login' %}">Go to log in</a>
+        </div>
+        {% endif %}
+    </section>
+</main>
+
+<style>
+    body {
+        margin: 0;
+    }
+
+    .invitation-shell {
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin: 0;
+        padding: 32px 16px;
+        background: #f2f4f6;
+        box-sizing: border-box;
+    }
+
+    .invitation-card {
+        width: 100%;
+        max-width: 560px;
+        margin: 0;
+        padding: 40px;
+        background: #ffffff;
+        border: 1px solid #e1e5ea;
+        border-radius: 10px;
+        box-shadow: 0 8px 30px rgba(20, 30, 50, 0.08);
+        text-align: left;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+        color: #333;
+    }
+
+    .invitation-brand {
+        margin: 0 0 20px;
+        color: #1ea65a;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        font-size: 13px;
+    }
+
+    .invitation-card h1 {
+        margin: 0 0 16px;
+        font-size: 28px;
+        font-weight: 600;
+        line-height: 1.25;
+    }
+
+    .invitation-intro,
+    .invitation-note,
+    .invitation-secondary {
+        font-size: 16px;
+        line-height: 1.65;
+    }
+
+    .invitation-note {
+        padding: 14px 16px;
+        background: #f7f9fb;
+        border-left: 3px solid #22bc66;
+        border-radius: 4px;
+        color: #555;
+    }
+
+    .invitation-button {
+        display: inline-block;
+        margin: 8px 0 0;
+        padding: 13px 24px;
+        border: 1px solid #1ea65a;
+        border-radius: 6px;
+        background: #22bc66;
+        color: #fff !important;
+        font-size: 17px;
+        font-weight: 600;
+        line-height: 1.2;
+        text-decoration: none;
+        cursor: pointer;
+    }
+
+    .invitation-button:hover {
+        background: #1ea65a;
+        border-color: #188a4b;
+    }
+
+    .invitation-link-button {
+        margin-top: 16px;
+    }
+
+    .invitation-secondary,
+    .invitation-link {
+        color: #555;
+        font-size: 14px;
+    }
+
+    .invitation-link {
+        color: #1769aa;
+    }
+
+    .invitation-alert {
+        margin: 0 0 20px;
+        padding: 12px 14px;
+        border-radius: 6px;
+        font-size: 15px;
+        line-height: 1.5;
+    }
+
+    .invitation-alert-warning {
+        background: #fff7e6;
+        border: 1px solid #ffd591;
+        color: #874d00;
+    }
+
+    @media (max-width: 600px) {
+        .invitation-card {
+            padding: 28px 22px;
+        }
+
+        .invitation-card h1 {
+            font-size: 24px;
+        }
+    }
+</style>
+{% endblock %}

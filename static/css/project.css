@@ -6,3 +6,36 @@
 #api-keys code[data-plaintext] {
     cursor: pointer;
 }
+
+.team-section-row th {
+    padding-top: 14px;
+    border-top: 2px solid #e1e5ea;
+    text-transform: uppercase;
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+}
+
+.pending-invitations {
+    margin-top: 24px;
+    padding-top: 18px;
+    border-top: 1px solid #e1e5ea;
+}
+
+.pending-invitations h3 {
+    margin-top: 0;
+    font-size: 18px;
+}
+
+.invitation-action-form {
+    display: inline-block;
+    margin: 0 0 0 6px;
+}
+
+.invitation-action-form .btn-link {
+    padding: 1px 4px;
+}
+
+.pending-invitation .invitation-email {
+    word-break: break-all;
+}

@@ -1,0 +1,2 @@
+{% load hc_extras %}
+{{ invitation.invited_by.email|default:invitation.project.owner.email }} invited you to join {{ invitation.project|safe }} on {% site_name %}

@@ -93,6 +93,10 @@ def transfer_request(to: str, ctx: dict[str, Any]) -> None:
     send(make_message("transfer-request", to, ctx))
 
 
+def team_invitation(to: str, ctx: dict[str, Any]) -> None:
+    send(make_message("team-invitation", to, ctx))
+
+
 def alert(
     to: str,
     ctx: dict[str, Any],

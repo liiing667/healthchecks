@@ -3,9 +3,11 @@ from __future__ import annotations
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core import mail
+from django.test import Client
 from django.test.utils import override_settings
+from django.urls import reverse
 
-from hc.accounts.models import Member, Project
+from hc.accounts.models import Invitation, Member, Project
 from hc.api.models import TokenBucket
 from hc.test import BaseTestCase
 
@@ -15,6 +17,13 @@ class ProjectTestCase(BaseTestCase):
         super().setUp()
 
         self.url = f"/projects/{self.project.code}/settings/"
+
+    def accept_invitation(self, invitation: Invitation) -> Client:
+        recipient = Client()
+        path = reverse("hc-accept-invitation", args=[invitation.code])
+        response = recipient.post(path, {"accept_invitation": "1"})
+        self.assertEqual(response.status_code, 302)
+        return recipient
 
     def test_it_checks_access(self) -> None:
         self.client.login(username="charlie@example.org", password="password")
@@ -126,9 +135,16 @@ class ProjectTestCase(BaseTestCase):
         r = self.client.post(self.url, form)
         self.assertEqual(r.status_code, 200)
 
-        members = self.project.member_set.all()
-        self.assertEqual(members.count(), 2)
+        # The invitation is pending and the recipient is not a member yet.
+        self.assertEqual(self.project.member_set.count(), 1)
+        invitation = Invitation.objects.get(
+            project=self.project, email="frank@example.org"
+        )
+        self.assertEqual(invitation.status, Invitation.Status.PENDING)
+        self.assertEqual(invitation.role, Member.Role.REGULAR)
 
+        # Accepting the invitation creates the membership with the selected role.
+        self.accept_invitation(invitation)
         member = Member.objects.get(
             project=self.project, user__email="frank@example.org"
         )
@@ -141,7 +157,7 @@ class ProjectTestCase(BaseTestCase):
 
         # And an email should have been sent
         message = mail.outbox[0]
-        subj = f"You have been invited to join Alice's Project on {settings.SITE_NAME}"
+        subj = f"alice@example.org invited you to join Alice's Project on {settings.SITE_NAME}"
         self.assertEqual(message.subject, subj)
 
         self.assertEmailContains("You will be able to manage")
@@ -154,7 +170,13 @@ class ProjectTestCase(BaseTestCase):
         r = self.client.post(self.url, form)
         self.assertEqual(r.status_code, 200)
 
-        self.assertEqual(self.project.member_set.count(), 2)
+        self.assertEqual(self.project.member_set.count(), 1)
+        self.assertEqual(
+            Invitation.objects.filter(
+                project=self.project, email="frank@example.org"
+            ).count(),
+            1,
+        )
         self.assertEqual(len(mail.outbox), 0)
 
     def test_it_adds_readonly_team_member(self) -> None:
@@ -164,6 +186,11 @@ class ProjectTestCase(BaseTestCase):
         r = self.client.post(self.url, form)
         self.assertEqual(r.status_code, 200)
 
+        invitation = Invitation.objects.get(
+            project=self.project, email="frank@example.org"
+        )
+        self.assertEqual(invitation.role, Member.Role.READONLY)
+        self.accept_invitation(invitation)
         member = Member.objects.get(
             project=self.project, user__email="frank@example.org"
         )
@@ -179,6 +206,11 @@ class ProjectTestCase(BaseTestCase):
         r = self.client.post(self.url, form)
         self.assertEqual(r.status_code, 200)
 
+        invitation = Invitation.objects.get(
+            project=self.project, email="frank@example.org"
+        )
+        self.assertEqual(invitation.role, Member.Role.MANAGER)
+        self.accept_invitation(invitation)
         member = Member.objects.get(
             project=self.project, user__email="frank@example.org"
         )
@@ -246,6 +278,11 @@ class ProjectTestCase(BaseTestCase):
         r = self.client.post(self.url, form)
         self.assertEqual(r.status_code, 200)
 
+        invitation = Invitation.objects.get(
+            project=self.project, email="frank@example.org"
+        )
+        self.assertEqual(invitation.invited_by_id, self.bob.id)
+        self.accept_invitation(invitation)
         Member.objects.get(project=self.project, user__email="frank@example.org")
 
     def test_it_does_not_allow_regular_member_invite_team_members(self) -> None:
@@ -264,8 +301,15 @@ class ProjectTestCase(BaseTestCase):
         r = self.client.post(self.url, form)
         self.assertEqual(r.status_code, 200)
 
+        invitation = Invitation.objects.get(
+            project=self.project, email="frank@example.org"
+        )
+        self.accept_invitation(invitation)
+
         q = Member.objects.filter(project=self.project, user__email="frank@example.org")
         self.assertEqual(q.count(), 1)
+        member = q.get()
+        self.assertEqual(member.user.username, "frank@example.org")
 
     def test_it_mangles_project_name_in_invite_email(self) -> None:
         self.project.name = "https://example.org"

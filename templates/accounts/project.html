@@ -168,12 +168,15 @@
         <div class="panel panel-{{ team_status|default:'default' }}">
             <div class="panel-body settings-block">
                 <h2>Team Access</h2>
-                {% if memberships or invite_suggestions %}
+                {% if memberships or invite_suggestions or pending_invitations %}
                     <table id="team-table" class="table">
                         <tr>
                             <th>Email</th>
                             <th>Role</th>
                             <th></th>
+                        </tr>
+                        <tr class="team-section-row">
+                            <th colspan="3">Members</th>
                         </tr>
                         <tr>
                             <td class="email">{{ project.owner.email }}</td>
@@ -224,6 +227,53 @@
                     </p>
                 {% endif %}
 
+                {% if pending_invitations and is_manager %}
+                <div id="pending-invitations" class="pending-invitations">
+                    <h3>Pending Invitations</h3>
+                    <p class="text-muted">
+                        These people have not accepted yet and are not members.
+                        Resending issues a new link and invalidates the previous one.
+                    </p>
+                    <table id="pending-invitations-table" class="table">
+                        <tr>
+                            <th>Email</th>
+                            <th>Role</th>
+                            <th>Sent</th>
+                            <th>Status</th>
+                            <th></th>
+                        </tr>
+                        {% for invitation in pending_invitations %}
+                        <tr class="pending-invitation" data-invitation-id="{{ invitation.id }}">
+                            <td class="email invitation-email">{{ invitation.email }}</td>
+                            <td class="invitation-role">{{ invitation.get_role_display }}</td>
+                            <td>{{ invitation.created_at|date:"Y-m-d H:i" }} UTC</td>
+                            <td>
+                                <span class="label label-warning invitation-status">Pending</span>
+                            </td>
+                            <td class="text-right">
+                                <form method="post" class="invitation-action-form invitation-resend-form">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="resend_invitation" value="1" />
+                                    <input type="hidden" name="invitation_id" value="{{ invitation.id }}" />
+                                    <button type="submit" class="btn btn-default btn-xs invitation-resend">
+                                        Resend
+                                    </button>
+                                </form>
+                                <form method="post" class="invitation-action-form invitation-revoke-form">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="revoke_invitation" value="1" />
+                                    <input type="hidden" name="invitation_id" value="{{ invitation.id }}" />
+                                    <button type="submit" class="btn btn-link btn-xs text-danger invitation-revoke">
+                                        Revoke
+                                    </button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </table>
+                </div>
+                {% endif %}
+
                 <br />
 
                 {% if is_manager %}
@@ -238,13 +288,35 @@
 
            {% if team_member_invited %}
             <div class="panel-footer">
-                {{ team_member_invited }} invited to team
+                <span id="team-invitation-sent">
+                    Invitation sent to <strong>{{ team_member_invited }}</strong>.
+                    They remain pending until they accept.
+                </span>
             </div>
             {% endif %}
 
            {% if team_member_duplicate %}
             <div class="panel-footer">
                 {{ team_member_duplicate }} is already a member
+            </div>
+            {% endif %}
+
+           {% if team_invitation_revoked %}
+            <div class="panel-footer" id="team-invitation-revoked">
+                {% if team_invitation_revoked_pending %}
+                Invitation for <strong>{{ team_invitation_revoked }}</strong> revoked.
+                Existing members were not removed.
+                {% else %}
+                Invitation for <strong>{{ team_invitation_revoked }}</strong> was already
+                accepted; the member remains on the project.
+                {% endif %}
+            </div>
+            {% endif %}
+
+           {% if team_invitation_not_pending %}
+            <div class="panel-footer">
+                {{ team_invitation_not_pending }} invitation is no longer pending;
+                send a new invitation if needed.
             </div>
             {% endif %}
 

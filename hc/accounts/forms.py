@@ -151,6 +151,11 @@ class RemoveTeamMemberForm(forms.Form):
     email = LowercaseEmailField()
 
 
+class InvitationActionForm(forms.Form):
+    invitation_id = forms.IntegerField(required=False)
+    email = LowercaseEmailField(required=False)
+
+
 class ProjectNameForm(forms.Form):
     name = forms.CharField(max_length=60)
 
