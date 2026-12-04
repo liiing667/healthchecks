@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
 import time
 from datetime import timedelta as td
+from typing import Any
 from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
@@ -23,6 +25,7 @@ from django.http import (
     HttpResponse,
     HttpResponseBadRequest,
     HttpResponseForbidden,
+    JsonResponse,
 )
 from django.middleware import csrf
 from django.shortcuts import get_object_or_404, redirect, render
@@ -30,12 +33,19 @@ from django.urls import Resolver404, resolve, reverse
 from django.utils.timezone import now
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.debug import sensitive_post_parameters
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from hc.accounts import forms
 from hc.accounts.decorators import require_sudo_mode
 from hc.accounts.http import AuthenticatedHttpRequest
-from hc.accounts.models import Credential, Member, Profile, Project
+from hc.accounts.models import (
+    Credential,
+    Member,
+    Profile,
+    Project,
+    WriteKeyRotation,
+    WRITE_KEY_ROTATION_OVERLAP,
+)
 from hc.api.models import Channel, Check, TokenBucket
 from hc.lib.tz import all_timezones
 from hc.lib.webauthn import CreateHelper, GetHelper
@@ -371,6 +381,9 @@ def project(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
         is_manager = membership.role == Member.Role.MANAGER
         rw = membership.is_rw
 
+    WriteKeyRotation.reconcile_expired(project=project)
+    write_rotation = project.latest_write_key_rotation()
+
     ctx = {
         "page": "project",
         "rw": rw,
@@ -379,15 +392,123 @@ def project(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
         "is_manager": is_manager,
         "show_api_keys": "show_api_keys" in request.GET,
         "enable_prometheus": settings.PROMETHEUS_ENABLED is True,
+        "write_rotation": write_rotation,
+        "write_rotation_overlap_seconds": int(
+            getattr(
+                settings,
+                "WRITE_KEY_ROTATION_OVERLAP",
+                WRITE_KEY_ROTATION_OVERLAP,
+            ).total_seconds()
+        ),
     }
 
     if request.method == "POST":
+        if "rotate_write_key" in request.POST:
+            if not rw:
+                return HttpResponseForbidden()
+
+            if not project.api_key:
+                # The first write key is still created through the ordinary
+                # one-shot Create action; rotation requires an existing key.
+                ctx["new_key"] = project.set_api_key()
+                project.save(update_fields=["api_key"])
+                ctx["key_created"] = True
+                ctx["api_status"] = "success"
+            else:
+                rotation, new_key = project.start_write_key_rotation(
+                    created_by=request.user
+                )
+                ctx["write_rotation"] = rotation
+                if new_key is not None:
+                    ctx["new_key"] = new_key
+                    ctx["rotation_new_key"] = new_key
+                    ctx["rotation_started"] = True
+                else:
+                    ctx["rotation_reused"] = True
+                ctx["api_status"] = "success"
+
+        elif "complete_write_rotation" in request.POST:
+            if not rw:
+                return HttpResponseForbidden()
+
+            rotation_id = request.POST.get("rotation_id") or None
+            try:
+                rotation_uuid = UUID(rotation_id) if rotation_id else None
+            except ValueError:
+                return HttpResponseBadRequest("Invalid rotation id")
+            try:
+                rotation = project.complete_write_key_rotation(rotation_uuid)
+            except (WriteKeyRotation.DoesNotExist, WriteKeyRotation.InvalidTransition):
+                messages.error(
+                    request,
+                    "This rotation can no longer be completed; refresh the settings page.",
+                )
+                return redirect(
+                    reverse("hc-project-settings", args=[project.code])
+                    + "?show_api_keys=1#write-key-rotation"
+                )
+
+            messages.success(
+                request,
+                f"Write key rotation v{rotation.version} completed. "
+                "The previous write key is now retired.",
+            )
+            return redirect(
+                reverse("hc-project-settings", args=[project.code])
+                + "?show_api_keys=1#write-key-rotation"
+            )
+
+        elif "rollback_write_rotation" in request.POST:
+            if not rw:
+                return HttpResponseForbidden()
+
+            rotation_id = request.POST.get("rotation_id") or None
+            try:
+                rotation_uuid = UUID(rotation_id) if rotation_id else None
+            except ValueError:
+                return HttpResponseBadRequest("Invalid rotation id")
+            try:
+                rotation = project.rollback_write_key_rotation(rotation_uuid)
+            except (WriteKeyRotation.DoesNotExist, WriteKeyRotation.InvalidTransition):
+                messages.error(
+                    request,
+                    "This rotation cannot be rolled back; the completed version is authoritative.",
+                )
+                return redirect(
+                    reverse("hc-project-settings", args=[project.code])
+                    + "?show_api_keys=1#write-key-rotation"
+                )
+
+            messages.warning(
+                request,
+                f"Write key rotation v{rotation.version} rolled back. "
+                "The previous write key is restored as the active key.",
+            )
+            return redirect(
+                reverse("hc-project-settings", args=[project.code])
+                + "?show_api_keys=1#write-key-rotation"
+            )
+
         if "create_key" in request.POST:
             if not rw:
                 return HttpResponseForbidden()
 
             if request.POST["create_key"] == "api_key":
-                ctx["new_key"] = project.set_api_key()
+                # Replacing an existing write key through the legacy Create
+                # control starts the same overlap-aware rotation workflow.
+                if project.api_key:
+                    rotation, new_key = project.start_write_key_rotation(
+                        created_by=request.user
+                    )
+                    ctx["write_rotation"] = rotation
+                    if new_key is not None:
+                        ctx["rotation_new_key"] = new_key
+                        ctx["new_key"] = new_key
+                        ctx["rotation_started"] = True
+                    else:
+                        ctx["rotation_reused"] = True
+                else:
+                    ctx["new_key"] = project.set_api_key()
             elif request.POST["create_key"] == "api_key_readonly":
                 ctx["new_key"] = project.set_api_key_readonly()
             elif request.POST["create_key"] == "ping_key":
@@ -402,6 +523,17 @@ def project(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
 
             if request.POST["revoke_key"] == "api_key":
                 project.api_key = ""
+                # Revoking the write key is a separate terminal operation:
+                # close any unresolved overlap so neither generated key remains
+                # usable through the rotation lookup.
+                WriteKeyRotation.objects.filter(
+                    project=project,
+                    status__in=[
+                        WriteKeyRotation.Status.PENDING,
+                        WriteKeyRotation.Status.EXPIRED,
+                    ],
+                ).update(status=WriteKeyRotation.Status.REVOKED)
+                project.active_write_rotation = None
             elif request.POST["revoke_key"] == "api_key_readonly":
                 project.api_key_readonly = ""
             elif request.POST["revoke_key"] == "ping_key":
@@ -540,6 +672,174 @@ def project(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
     mq = project.member_set.select_related("user").order_by("user__email")
     ctx["memberships"] = list(mq)
     return render(request, "accounts/project.html", ctx)
+
+
+def _rotation_payload(request: HttpRequest) -> dict[str, Any]:
+    is_json = request.content_type and "application/json" in request.content_type
+    if request.method == "POST" and is_json:
+        try:
+            payload = json.loads(request.body.decode() or "{}")
+        except (ValueError, UnicodeDecodeError):
+            return {}
+        if isinstance(payload, dict):
+            return payload
+    return request.POST.dict()
+
+
+def _project_write_access(
+    request: AuthenticatedHttpRequest, code: UUID
+) -> tuple[Project | None, HttpResponse | None]:
+    project = get_object_or_404(Project, code=code)
+    if request.user.is_superuser or project.owner_id == request.user.id:
+        return project, None
+
+    membership = get_object_or_404(Member, project=project, user=request.user)
+    if not membership.is_rw:
+        return None, HttpResponseForbidden("Write access required")
+    return project, None
+
+
+def _write_rotation_json(
+    project: Project,
+    rotation: WriteKeyRotation | None,
+    *,
+    new_key: str | None = None,
+) -> dict[str, Any]:
+    settings_url = (
+        reverse("hc-project-settings", args=[project.code])
+        + "?show_api_keys=1#write-key-rotation"
+    )
+    data: dict[str, Any] = {
+        "project_code": str(project.code),
+        "write_key_version": project.write_key_version,
+        "settings_url": settings_url,
+        "rotation": None,
+        "new_key": new_key,
+    }
+    if rotation is not None:
+        data["rotation"] = {
+            "id": str(rotation.id),
+            "version": rotation.version,
+            "status": rotation.status,
+            "new_key_prefix": rotation.new_key_prefix,
+            "overlap_seconds": rotation.overlap_seconds,
+            "created_at": rotation.created_at.isoformat(),
+            "expires_at": rotation.expires_at.isoformat(),
+            "expired_at": rotation.expired_at.isoformat() if rotation.expired_at else None,
+            "completed_at": rotation.completed_at.isoformat() if rotation.completed_at else None,
+            "rolled_back_at": rotation.rolled_back_at.isoformat()
+            if rotation.rolled_back_at
+            else None,
+            "remaining_seconds": rotation.remaining_seconds
+            if rotation.is_overlap_active
+            else 0,
+        }
+        data["write_key_version"] = (
+            rotation.version
+            if rotation.status in (WriteKeyRotation.Status.PENDING, WriteKeyRotation.Status.EXPIRED)
+            else project.write_key_version
+        )
+    return data
+
+
+@login_required
+@require_GET
+def write_key_rotation_status(
+    request: AuthenticatedHttpRequest, code: UUID
+) -> JsonResponse:
+    project, error = _project_write_access(request, code)
+    if error is not None or project is None:
+        return JsonResponse({"error": "forbidden"}, status=403)
+
+    WriteKeyRotation.reconcile_expired(project=project)
+    rotation = project.latest_write_key_rotation()
+    return JsonResponse(_write_rotation_json(project, rotation))
+
+
+@login_required
+@require_POST
+def rotate_write_key(
+    request: AuthenticatedHttpRequest, code: UUID
+) -> JsonResponse:
+    project, error = _project_write_access(request, code)
+    if error is not None or project is None:
+        return JsonResponse({"error": "forbidden"}, status=403)
+
+    payload = _rotation_payload(request)
+    overlap = payload.get("overlap_seconds")
+    try:
+        overlap_value = int(overlap) if overlap not in (None, "") else None
+    except (TypeError, ValueError):
+        return JsonResponse({"error": "invalid overlap_seconds"}, status=400)
+    if overlap_value is not None and overlap_value <= 0:
+        return JsonResponse(
+            {"error": "overlap_seconds must be positive"}, status=400
+        )
+
+    rotation, new_key = project.start_write_key_rotation(
+        overlap=overlap_value, created_by=request.user
+    )
+    status_code = 201 if new_key is not None else 200
+    return JsonResponse(
+        _write_rotation_json(project, rotation, new_key=new_key),
+        status=status_code,
+    )
+
+
+@login_required
+@require_POST
+def complete_write_key_rotation(
+    request: AuthenticatedHttpRequest, code: UUID
+) -> JsonResponse:
+    project, error = _project_write_access(request, code)
+    if error is not None or project is None:
+        return JsonResponse({"error": "forbidden"}, status=403)
+
+    payload = _rotation_payload(request)
+    raw_id = payload.get("rotation_id")
+    rotation_id: UUID | None = None
+    if raw_id:
+        try:
+            rotation_id = UUID(str(raw_id))
+        except ValueError:
+            return JsonResponse({"error": "invalid rotation_id"}, status=400)
+
+    try:
+        rotation = project.complete_write_key_rotation(rotation_id)
+    except WriteKeyRotation.DoesNotExist:
+        return JsonResponse({"error": "rotation not found"}, status=404)
+    except WriteKeyRotation.InvalidTransition:
+        return JsonResponse({"error": "rotation is terminal"}, status=409)
+
+    return JsonResponse(_write_rotation_json(project, rotation))
+
+
+@login_required
+@require_POST
+def rollback_write_key_rotation(
+    request: AuthenticatedHttpRequest, code: UUID
+) -> JsonResponse:
+    project, error = _project_write_access(request, code)
+    if error is not None or project is None:
+        return JsonResponse({"error": "forbidden"}, status=403)
+
+    payload = _rotation_payload(request)
+    raw_id = payload.get("rotation_id")
+    rotation_id: UUID | None = None
+    if raw_id:
+        try:
+            rotation_id = UUID(str(raw_id))
+        except ValueError:
+            return JsonResponse({"error": "invalid rotation_id"}, status=400)
+
+    try:
+        rotation = project.rollback_write_key_rotation(rotation_id)
+    except WriteKeyRotation.DoesNotExist:
+        return JsonResponse({"error": "rotation not found"}, status=404)
+    except WriteKeyRotation.InvalidTransition:
+        return JsonResponse({"error": "rotation is terminal"}, status=409)
+
+    return JsonResponse(_write_rotation_json(project, rotation))
 
 
 @login_required

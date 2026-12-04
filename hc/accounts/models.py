@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hmac
 import random
+import time
 import uuid
 from datetime import date, datetime
 from datetime import timedelta as td
@@ -14,7 +15,7 @@ from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.models import User
 from django.core.signing import BadSignature, TimestampSigner
-from django.db import models
+from django.db import IntegrityError, OperationalError, models, transaction
 from django.db.models import Q, QuerySet
 from django.db.models.functions import Lower
 from django.template.loader import render_to_string
@@ -47,6 +48,15 @@ REPORT_CHOICES = (
     ("weekly", "Weekly"),
     ("monthly", "Monthly"),
 )
+
+# A rotated write key and the previous write key are both accepted for this
+# long enough for a rolling deployment to move to the new key.  Explicit
+# completion/rollback ends the overlap immediately; expiry closes the
+# dual-key authentication window but leaves the rotation record available
+# for an explicit audit decision.
+WRITE_KEY_ROTATION_OVERLAP = td(minutes=5)
+WRITE_KEY_ROTATION_MAX_OVERLAP = td(hours=24)
+
 # How long an account can be over limits before it is scheduled for deletion
 OVER_LIMIT_GRACE = td(days=31)
 # When scheduling for deletion, how many days in the future to schedule
@@ -450,7 +460,52 @@ class ProjectManager(models.Manager["Project"]):
             except Project.DoesNotExist:
                 pass
 
+        if accept_rw:
+            # A rotation keeps the previous write key in a durable, time-bounded
+            # overlap record.  This lookup is the only place that accepts an old
+            # write key; terminal or expired rotations never match.
+            project = self.for_active_write_rotation(api_key)
+            if project is not None:
+                return project
+
         return None
+
+    def for_active_write_rotation(self, api_key: str) -> Project | None:
+        """Return the project whose active rotation still accepts ``api_key``."""
+        if not api_key or api_key.startswith("hcr_"):
+            return None
+
+        rotations = WriteKeyRotation.objects.filter(
+            status=WriteKeyRotation.Status.PENDING,
+            expires_at__gt=now(),
+        )
+        if api_key.startswith("hcw_") and len(api_key) >= 12:
+            secret8 = api_key[4:12]
+            rotations = rotations.filter(old_key_hash__startswith=secret8)
+        else:
+            rotations = rotations.filter(old_key_hash=api_key)
+
+        for rotation in rotations.select_related("project"):
+            if compare_stored_api_key(api_key, rotation.old_key_hash):
+                return rotation.project
+
+        return None
+
+
+def compare_stored_api_key(key: str, stored_key_hash: str) -> bool:
+    """Compare a presented key with either a legacy plaintext or stored hash."""
+    if not stored_key_hash:
+        return False
+
+    # Legacy tests and very old deployments may still have plain-text keys;
+    # the manager's exact plain-text lookup handles those.  Do not feed them
+    # into the HMAC comparison path.
+    if "." not in stored_key_hash:
+        return key == stored_key_hash
+
+    _, expected_hash = stored_key_hash.split(".", maxsplit=1)
+    digest = hmac.digest(settings.SECRET_KEY.encode(), key.encode(), "sha256")
+    return hmac.compare_digest(digest.hex(), expected_hash)
 
 
 class Project(models.Model):
@@ -459,6 +514,14 @@ class Project(models.Model):
     owner = models.ForeignKey(User, models.CASCADE)
     api_key = models.CharField(max_length=128, blank=True, db_index=True)
     api_key_readonly = models.CharField(max_length=128, blank=True, db_index=True)
+    write_key_version = models.PositiveIntegerField(default=1)
+    active_write_rotation = models.OneToOneField(
+        "WriteKeyRotation",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="active_project",
+    )
     badge_key = models.CharField(max_length=150, unique=True)
     ping_key = models.CharField(max_length=128, blank=True, null=True, unique=True)
     show_slugs = models.BooleanField(default=False)
@@ -578,6 +641,228 @@ class Project(models.Model):
         self.api_key_readonly = key_hash
         return key
 
+    def latest_write_key_rotation(self) -> WriteKeyRotation | None:
+        return self.write_key_rotations.order_by("-version").first()
+
+    def start_write_key_rotation(
+        self,
+        *,
+        overlap: td | int | None = None,
+        created_by: User | None = None,
+    ) -> tuple[WriteKeyRotation, str | None]:
+        """Start or reuse the single active write-key rotation for a project.
+
+        Concurrent callers and retries for an unresolved rotation receive the
+        same persisted version.  The plaintext key is returned only when this
+        call created the rotation; later reads expose only its stored hash.
+        """
+        last_error: Exception | None = None
+        for attempt in range(10):
+            try:
+                return self._start_write_key_rotation_once(
+                    overlap=overlap, created_by=created_by
+                )
+            except (IntegrityError, OperationalError) as exc:
+                last_error = exc
+                try:
+                    existing = (
+                        WriteKeyRotation.objects.filter(
+                            project_id=self.pk,
+                            status__in=(
+                                WriteKeyRotation.Status.PENDING,
+                                WriteKeyRotation.Status.EXPIRED,
+                            ),
+                        )
+                        .order_by("-version")
+                        .first()
+                    )
+                except OperationalError:
+                    existing = None
+                if existing is not None:
+                    return existing, None
+                time.sleep(min(0.1 * (attempt + 1), 1.0))
+
+        assert last_error is not None
+        raise last_error
+
+    @transaction.atomic
+    def _start_write_key_rotation_once(
+        self,
+        *,
+        overlap: td | int | None = None,
+        created_by: User | None = None,
+    ) -> tuple[WriteKeyRotation, str | None]:
+        if overlap is None:
+            overlap_value: td = getattr(
+                settings, "WRITE_KEY_ROTATION_OVERLAP", WRITE_KEY_ROTATION_OVERLAP
+            )
+        elif isinstance(overlap, int):
+            overlap_value = td(seconds=overlap)
+        else:
+            overlap_value = overlap
+
+        max_overlap = getattr(
+            settings, "WRITE_KEY_ROTATION_MAX_OVERLAP", WRITE_KEY_ROTATION_MAX_OVERLAP
+        )
+        if overlap_value <= td(0):
+            raise ValueError("write-key rotation overlap must be positive")
+        if overlap_value > max_overlap:
+            overlap_value = max_overlap
+
+        locked = Project.objects.select_for_update().get(pk=self.pk)
+        active = locked.active_write_rotation
+        if active is not None and active.status in (
+            WriteKeyRotation.Status.PENDING,
+            WriteKeyRotation.Status.EXPIRED,
+        ):
+            return active, None
+
+        key, new_key_hash = locked._make_api_key("hcw_")
+        version = locked.write_key_version + 1
+        rotation = WriteKeyRotation.objects.create(
+            project=locked,
+            version=version,
+            status=WriteKeyRotation.Status.PENDING,
+            old_key_hash=locked.api_key,
+            new_key_hash=new_key_hash,
+            new_key_prefix=key[4:12],
+            overlap_seconds=int(overlap_value.total_seconds()),
+            expires_at=now() + overlap_value,
+            created_by=created_by,
+        )
+
+        # The new key is the authoritative primary value immediately; the old
+        # hash remains valid only through the pending overlap record above.
+        locked.api_key = new_key_hash
+        locked.write_key_version = version
+        locked.active_write_rotation = rotation
+        locked.save(
+            update_fields=[
+                "api_key",
+                "write_key_version",
+                "active_write_rotation_id",
+            ]
+        )
+
+        self.api_key = locked.api_key
+        self.write_key_version = locked.write_key_version
+        self.active_write_rotation_id = locked.active_write_rotation_id
+        return rotation, key
+
+    @transaction.atomic
+    def complete_write_key_rotation(
+        self, rotation_id: UUID | None = None
+    ) -> WriteKeyRotation:
+        """Promote the new key as the sole authoritative write key."""
+        locked = Project.objects.select_for_update().get(pk=self.pk)
+        rotations = WriteKeyRotation.objects.select_for_update().filter(
+            project=locked
+        )
+        if rotation_id is not None:
+            rotation = rotations.get(pk=rotation_id)
+        else:
+            rotation = (
+                rotations.filter(
+                    status__in=(
+                        WriteKeyRotation.Status.PENDING,
+                        WriteKeyRotation.Status.EXPIRED,
+                    )
+                )
+                .order_by("-version")
+                .first()
+            )
+            if rotation is None:
+                raise WriteKeyRotation.DoesNotExist(
+                    "No unresolved write-key rotation for project"
+                )
+
+        if rotation.status == WriteKeyRotation.Status.COMPLETED:
+            return rotation
+        if rotation.status == WriteKeyRotation.Status.ROLLED_BACK:
+            raise WriteKeyRotation.InvalidTransition(
+                "A rolled-back rotation cannot be completed"
+            )
+
+        rotation.status = WriteKeyRotation.Status.COMPLETED
+        rotation.completed_at = now()
+        rotation.save(update_fields=["status", "completed_at"])
+
+        locked.api_key = rotation.new_key_hash
+        locked.write_key_version = rotation.version
+        locked.active_write_rotation = None
+        locked.save(
+            update_fields=[
+                "api_key",
+                "write_key_version",
+                "active_write_rotation_id",
+            ]
+        )
+
+        self.api_key = locked.api_key
+        self.write_key_version = locked.write_key_version
+        self.active_write_rotation_id = None
+        return rotation
+
+    @transaction.atomic
+    def rollback_write_key_rotation(
+        self, rotation_id: UUID | None = None
+    ) -> WriteKeyRotation:
+        """Restore the previous key as the sole authoritative write key."""
+        locked = Project.objects.select_for_update().get(pk=self.pk)
+        rotations = WriteKeyRotation.objects.select_for_update().filter(
+            project=locked
+        )
+        if rotation_id is not None:
+            rotation = rotations.get(pk=rotation_id)
+        else:
+            rotation = (
+                rotations.filter(
+                    status__in=(
+                        WriteKeyRotation.Status.PENDING,
+                        WriteKeyRotation.Status.EXPIRED,
+                    )
+                )
+                .order_by("-version")
+                .first()
+            )
+            if rotation is None:
+                raise WriteKeyRotation.DoesNotExist(
+                    "No unresolved write-key rotation for project"
+                )
+
+        if rotation.status == WriteKeyRotation.Status.ROLLED_BACK:
+            return rotation
+        if rotation.status == WriteKeyRotation.Status.COMPLETED:
+            # This is the durability guarantee behind "old key cannot
+            # resurrect after completion": the completed record is terminal.
+            raise WriteKeyRotation.InvalidTransition(
+                "A completed rotation cannot be rolled back"
+            )
+
+        rotation.status = WriteKeyRotation.Status.ROLLED_BACK
+        rotation.rolled_back_at = now()
+        rotation.save(update_fields=["status", "rolled_back_at"])
+
+        locked.api_key = rotation.old_key_hash
+        # Version numbers are immutable monotonic rotation identities.  Rollback
+        # changes which hash is authoritative, but must not reuse v2 for the
+        # next concurrent/retry rotation (that would violate the unique
+        # (project, version) contract and could confuse restart readers).
+        locked.write_key_version = rotation.version
+        locked.active_write_rotation = None
+        locked.save(
+            update_fields=[
+                "api_key",
+                "write_key_version",
+                "active_write_rotation_id",
+            ]
+        )
+
+        self.api_key = locked.api_key
+        self.write_key_version = locked.write_key_version
+        self.active_write_rotation_id = None
+        return rotation
+
     def set_ping_key(self) -> str:
         # The ping key will be:
         # - 22 characters long, consisting of [a-z0-9]
@@ -596,19 +881,97 @@ class Project(models.Model):
             expected = self.api_key_readonly
         else:
             expected = self.api_key
-
-        # Only calculate and compare digest if db key length is 8 + 64 = 72
-        if "." not in expected:
-            return False
-        _, key_hash = expected.split(".", maxsplit=1)
-
-        digest = hmac.digest(settings.SECRET_KEY.encode(), key.encode(), "sha256")
-        return hmac.compare_digest(digest.hex(), key_hash)
+        return compare_stored_api_key(key, expected)
 
     def team_emails(self) -> list[str]:
         q = User.objects.filter(memberships__project=self).order_by("email")
         member_emails = list(q.values_list("email", flat=True))
         return [self.owner.email] + member_emails
+
+
+class WriteKeyRotation(models.Model):
+    """A versioned transition between two project write keys."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Overlap active"
+        EXPIRED = "expired", "Overlap expired"
+        COMPLETED = "completed", "Completed"
+        ROLLED_BACK = "rolled_back", "Rolled back"
+        REVOKED = "revoked", "Revoked"
+
+    class InvalidTransition(Exception):
+        pass
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, related_name="write_key_rotations"
+    )
+    version = models.PositiveIntegerField()
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True
+    )
+    old_key_hash = models.CharField(max_length=128)
+    new_key_hash = models.CharField(max_length=128)
+    new_key_prefix = models.CharField(max_length=8, db_index=True)
+    overlap_seconds = models.PositiveIntegerField(default=600)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(db_index=True)
+    expired_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    rolled_back_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="write_key_rotations_created",
+    )
+
+    class Meta:
+        ordering = ["-version"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["project", "version"],
+                name="accounts_wkr_project_ver_uniq",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["project", "status", "expires_at"],
+                name="accounts_wkr_proj_status_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.project_id} v{self.version} {self.status}"
+
+    @property
+    def is_overlap_active(self) -> bool:
+        return self.status == self.Status.PENDING and self.expires_at > now()
+
+    @property
+    def remaining_seconds(self) -> int:
+        return max(0, int((self.expires_at - now()).total_seconds()))
+
+    @classmethod
+    @transaction.atomic
+    def reconcile_expired(cls, *, project: Project | None = None) -> int:
+        """Mark due pending rotations expired without changing the primary key."""
+        rotations = cls.objects.filter(
+            status=cls.Status.PENDING, expires_at__lte=now()
+        )
+        if project is not None:
+            rotations = rotations.filter(project=project)
+
+        count = 0
+        for rotation in rotations:
+            locked = cls.objects.select_for_update().get(pk=rotation.pk)
+            if locked.status == cls.Status.PENDING:
+                locked.status = cls.Status.EXPIRED
+                locked.expired_at = now()
+                locked.save(update_fields=["status", "expired_at"])
+                count += 1
+        return count
 
 
 class Member(models.Model):

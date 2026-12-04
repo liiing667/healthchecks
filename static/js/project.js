@@ -50,5 +50,46 @@ $(function () {
         $(this).text(this.dataset.plaintext).tooltip("destroy");
     });
 
+    $(".rotation-actions form button[data-rotation-confirm]").click(function (event) {
+        const message = this.dataset.rotationConfirm;
+        if (message && !window.confirm(message)) {
+            event.preventDefault();
+        }
+    });
+
+    const expiryTimes = document.querySelectorAll(".rotation-expiry[data-remaining-seconds]");
+    expiryTimes.forEach(function (timeNode) {
+        const countdown = document.querySelector(".rotation-countdown[data-remaining-seconds]");
+        let remaining = Number(timeNode.dataset.remainingSeconds || 0);
+
+        function renderCountdown() {
+            if (!countdown) {
+                return;
+            }
+            if (remaining <= 0) {
+                countdown.textContent = " (overlap ended; refresh for final status)";
+                return;
+            }
+            const minutes = Math.floor(remaining / 60);
+            const seconds = remaining % 60;
+            countdown.textContent = " (" + minutes + "m " + String(seconds).padStart(2, "0") + "s remaining)";
+        }
+
+        renderCountdown();
+        window.setInterval(function () {
+            remaining = Math.max(0, remaining - 1);
+            renderCountdown();
+            if (remaining === 0) {
+                // Let the server reconcile the persisted pending record to
+                // expired; the next settings read shares the same state.
+                window.setTimeout(function () {
+                    if (document.querySelector(".rotation-complete-form .btn-success")) {
+                        window.location.reload();
+                    }
+                }, 1000);
+            }
+        }, 1000);
+    });
+
 
 });

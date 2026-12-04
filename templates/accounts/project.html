@@ -143,6 +143,118 @@
                     </tr>
                 </table>
 
+                <div
+                    id="write-key-rotation"
+                    class="write-key-rotation"
+                    data-rotation-status="{{ write_rotation.status|default:'none' }}"
+                    data-rotation-version="{{ write_rotation.version|default:project.write_key_version }}"
+                >
+                    <h3>Write key rotation</h3>
+                    <p class="text-muted">
+                        Rotating the read-write API key keeps the previous key
+                        available during a short overlap. Complete the rotation
+                        after deployment, or roll it back if the new key does
+                        not work. Read-only keys and other projects are never
+                        part of this rotation.
+                    </p>
+
+                    {% if not write_rotation or write_rotation.status == 'completed' or write_rotation.status == 'rolled_back' or write_rotation.status == 'revoked' %}
+                    <form method="post" class="rotation-start-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="rotate_write_key" value="1" />
+                        <button type="submit" class="btn btn-primary btn-sm">
+                            {% if project.api_key %}Rotate write API key{% else %}Create write API key{% endif %}
+                        </button>
+                        <span class="help-block">
+                            New and old write keys coexist for
+                            {{ write_rotation_overlap_seconds }} seconds by default.
+                        </span>
+                    </form>
+                    {% endif %}
+
+                    {% if write_rotation and write_rotation.status == 'pending' %}
+                    <div class="alert alert-warning rotation-status" role="status">
+                        <strong>Rotation v{{ write_rotation.version }} is in overlap.</strong>
+                        New key
+                        <code>hcw_{{ write_rotation.new_key_prefix }}…</code>
+                        and the previous write key are both accepted.
+                        Old-key access closes at
+                        <time
+                            class="rotation-expiry"
+                            datetime="{{ write_rotation.expires_at|date:'c' }}"
+                            data-remaining-seconds="{{ write_rotation.remaining_seconds }}"
+                        >{{ write_rotation.expires_at|date:"Y-m-d H:i:s T" }}</time>.
+                        <span class="rotation-countdown" data-remaining-seconds="{{ write_rotation.remaining_seconds }}"></span>
+                    </div>
+                    <div class="rotation-actions">
+                        <form method="post" class="rotation-complete-form">
+                            {% csrf_token %}
+                            <input type="hidden" name="complete_write_rotation" value="1" />
+                            <input type="hidden" name="rotation_id" value="{{ write_rotation.id }}" />
+                            <button type="submit" class="btn btn-success btn-sm" data-rotation-confirm="Complete rotation? The old write key will stop working immediately.">
+                                Complete rotation
+                            </button>
+                        </form>
+                        <form method="post" class="rotation-rollback-form">
+                            {% csrf_token %}
+                            <input type="hidden" name="rollback_write_rotation" value="1" />
+                            <input type="hidden" name="rotation_id" value="{{ write_rotation.id }}" />
+                            <button type="submit" class="btn btn-danger btn-sm" data-rotation-confirm="Roll back this rotation? The new key will stop working and the previous key will be restored.">
+                                Roll back
+                            </button>
+                        </form>
+                    </div>
+                    {% endif %}
+
+                    {% if write_rotation and write_rotation.status == 'expired' %}
+                    <div class="alert alert-danger rotation-status" role="alert">
+                        <strong>Rotation v{{ write_rotation.version }} overlap has expired.</strong>
+                        The previous write key is no longer accepted. The new
+                        key remains authoritative. Complete to finalize it, or
+                        explicitly roll back to restore the previous key.
+                    </div>
+                    <div class="rotation-actions">
+                        <form method="post" class="rotation-complete-form">
+                            {% csrf_token %}
+                            <input type="hidden" name="complete_write_rotation" value="1" />
+                            <input type="hidden" name="rotation_id" value="{{ write_rotation.id }}" />
+                            <button type="submit" class="btn btn-success btn-sm">Complete rotation</button>
+                        </form>
+                        <form method="post" class="rotation-rollback-form">
+                            {% csrf_token %}
+                            <input type="hidden" name="rollback_write_rotation" value="1" />
+                            <input type="hidden" name="rotation_id" value="{{ write_rotation.id }}" />
+                            <button type="submit" class="btn btn-danger btn-sm" data-rotation-confirm="Roll back after expiry? The previous key will be restored and the new key retired.">
+                                Roll back
+                            </button>
+                        </form>
+                    </div>
+                    {% endif %}
+
+                    {% if write_rotation and write_rotation.status == 'completed' %}
+                    <div class="alert alert-success rotation-status" role="status">
+                        <strong>Rotation v{{ write_rotation.version }} completed.</strong>
+                        The new write key is the only accepted write key; the
+                        previous key cannot be restored by retries or restart.
+                    </div>
+                    {% endif %}
+
+                    {% if write_rotation and write_rotation.status == 'rolled_back' %}
+                    <div class="alert alert-warning rotation-status" role="status">
+                        <strong>Rotation v{{ write_rotation.version }} rolled back.</strong>
+                        The previous write key is active again and the rotated
+                        new key is no longer accepted.
+                    </div>
+                    {% endif %}
+
+                    {% if write_rotation and write_rotation.status == 'revoked' %}
+                    <div class="alert alert-info rotation-status" role="status">
+                        <strong>Write key revoked.</strong>
+                        The unresolved rotation was closed and no write key is
+                        currently configured.
+                    </div>
+                    {% endif %}
+                </div>
                 <p>See also:</p>
                 <ul>
                     <li><a href="{% url 'hc-serve-doc' 'api' %}">API documentation</a></li>

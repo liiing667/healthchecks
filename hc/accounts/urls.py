@@ -8,6 +8,26 @@ urlpatterns = [
     path("projects/add/", views.add_project, name="hc-add-project"),
     path("projects/<uuid:code>/settings/", views.project, name="hc-project-settings"),
     path(
+        "projects/<uuid:code>/api-keys/write/status/",
+        views.write_key_rotation_status,
+        name="hc-write-key-rotation-status",
+    ),
+    path(
+        "projects/<uuid:code>/api-keys/write/rotate/",
+        views.rotate_write_key,
+        name="hc-write-key-rotation-rotate",
+    ),
+    path(
+        "projects/<uuid:code>/api-keys/write/complete/",
+        views.complete_write_key_rotation,
+        name="hc-write-key-rotation-complete",
+    ),
+    path(
+        "projects/<uuid:code>/api-keys/write/rollback/",
+        views.rollback_write_key_rotation,
+        name="hc-write-key-rotation-rollback",
+    ),
+    path(
         "projects/<uuid:code>/remove/", views.remove_project, name="hc-remove-project"
     ),
     path("accounts/login/", views.login, name="hc-login"),

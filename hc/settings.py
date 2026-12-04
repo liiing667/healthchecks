@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Mapping
+from datetime import timedelta as td
 from pathlib import Path
 from typing import Any, overload
 from urllib.parse import urlparse
@@ -255,6 +256,16 @@ if os.getenv("DB") in ["mysql", "mariadb"]:
 USE_TZ = True
 TIME_ZONE = "UTC"
 USE_I18N = False
+
+# How long the previous project write key remains valid alongside a newly
+# generated key during an overlap rotation.  The explicit complete/rollback
+# actions end the overlap immediately.
+WRITE_KEY_ROTATION_OVERLAP = td(
+    minutes=envint("WRITE_KEY_ROTATION_OVERLAP_MINUTES", "5") or 5
+)
+WRITE_KEY_ROTATION_MAX_OVERLAP = td(
+    hours=envint("WRITE_KEY_ROTATION_MAX_OVERLAP_HOURS", "24") or 24
+)
 
 PASSWORD_HASHERS = [
     "django.contrib.auth.hashers.Argon2PasswordHasher",

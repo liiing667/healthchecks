@@ -6,3 +6,34 @@
 #api-keys code[data-plaintext] {
     cursor: pointer;
 }
+
+.write-key-rotation {
+    margin-top: 24px;
+    padding-top: 18px;
+    border-top: 1px solid var(--border-color, #e5e5e5);
+}
+
+.write-key-rotation h3 {
+    margin-top: 0;
+    font-size: 18px;
+}
+
+.write-key-rotation .rotation-actions,
+.write-key-rotation .rotation-start-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+}
+
+.write-key-rotation .rotation-actions form {
+    margin: 0;
+}
+
+.write-key-rotation .rotation-countdown {
+    font-weight: 600;
+}
+
+.write-key-rotation .alert {
+    margin-bottom: 12px;
+}
