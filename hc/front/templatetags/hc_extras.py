@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 from uuid import UUID
@@ -27,6 +27,20 @@ if TYPE_CHECKING:
 
 
 register = template.Library()
+
+
+@register.filter
+def iso_utc(value: str | datetime | None) -> str:
+    """Format an ISO-8601 UTC timestamp for the maintenance UI."""
+    if value is None or value == "":
+        return ""
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(dt_timezone.utc)
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
 @register.filter

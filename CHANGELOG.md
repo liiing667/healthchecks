@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 ### Improvements
 - Update the Telegram bot to optionally use X-Telegram-Bot-Api-Secret-Token
 - Add ability to edit existing Apprise integrations (#1373)
+- Add project-scoped maintenance windows with live remaining time, early end,
+  overlap-safe suppression, status-page banners, and worker-safe recovery
 
 ### Bug Fixes
 - Security: strip CR and LF from header lines in the webhook integration

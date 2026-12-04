@@ -41,17 +41,24 @@ from oncalendar import OnCalendar, OnCalendarError
 
 from hc.accounts.http import AuthenticatedHttpRequest
 from hc.accounts.models import Member, Profile, Project
+from hc.api.maintenance import (
+    active_project_codes,
+    active_maintenances,
+    maintenance_summary,
+)
 from hc.api.models import (
     DEFAULT_GRACE,
     DEFAULT_TIMEOUT,
     Channel,
     Check,
     Flip,
+    Maintenance,
     Notification,
     Ping,
     prepare_durations,
 )
 from hc.front import forms
+from hc.front.maintenance_forms import MaintenanceForm
 from hc.front.templatetags.hc_extras import (
     down_title,
     num_down_title,
@@ -309,6 +316,7 @@ def checks(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
         "ambiguous": ambiguous,
         "show_last_duration": show_last_duration,
         "profile_tz": request.profile.tz,
+        "maintenance_summary": maintenance_summary(project),
     }
 
     return render(request, "front/checks.html", ctx)
@@ -336,7 +344,12 @@ def status(request: HttpRequest, code: UUID) -> HttpResponse:
     tags_counts, num_down = _tags_counts(checks)
     tags = {tag: (status, tooltip) for tag, status, tooltip in tags_counts}
     return JsonResponse(
-        {"details": details, "tags": tags, "title": num_down_title(num_down)}
+        {
+            "details": details,
+            "tags": tags,
+            "title": num_down_title(num_down),
+            "maintenance": maintenance_summary(project),
+        }
     )
 
 
@@ -391,8 +404,12 @@ def index(request: HttpRequest) -> HttpResponse:
     request = cast(AuthenticatedHttpRequest, request)
     _refresh_last_active_date(request)
     summary = _get_project_summary(request.profile)
+    active_maintenance_codes = active_project_codes()
     if "refresh" in request.GET:
-        return JsonResponse({str(k): v for k, v in summary.items()})
+        data = {str(k): v for k, v in summary.items()}
+        for project_code, project_status in data.items():
+            project_status["maintenance"] = project_code in active_maintenance_codes
+        return JsonResponse(data)
 
     q = request.profile.projects()
     q = q.annotate(n_checks=Count("check", distinct=True))
@@ -403,6 +420,7 @@ def index(request: HttpRequest) -> HttpResponse:
     for project in projects:
         project.overall_status = summary[project.code]["status"]
         project.any_started = summary[project.code]["started"]
+        project.maintenance_active = project.code in active_maintenance_codes
         if summary[project.code]["status"] == "down":
             any_down = True
 
@@ -1446,3 +1464,116 @@ def contact_vcf(request: HttpRequest) -> HttpResponse:
 
 
 # Forks: add custom views after this line
+
+
+def _create_maintenance_window(
+    request: AuthenticatedHttpRequest, project: Project
+) -> HttpResponse:
+    # The baseline/public maintenance entry uses ``title``; the product form
+    # and model use ``name``.  Accept both at the POST boundary.
+    post_data = request.POST.copy()
+    if not post_data.get("name") and post_data.get("title"):
+        post_data["name"] = post_data["title"]
+
+    form = MaintenanceForm(post_data)
+    if form.is_valid():
+        window = form.save(commit=False)
+        window.project = project
+        window.created_by = request.user
+        window.save()
+        messages.success(
+            request,
+            f"Maintenance window “{window.name}” is scheduled for "
+            f"{window.starts_at:%Y-%m-%d %H:%M}–{window.ends_at:%Y-%m-%d %H:%M} UTC.",
+        )
+    else:
+        messages.error(request, "Please correct the maintenance window times.")
+
+    return redirect("hc-maintenance", code=project.code)
+
+
+@login_required
+def maintenance_page(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
+    project, rw = _get_project_for_user(request, code)
+
+    # The maintenance root is both the status/management page and a public
+    # POST entry point for creating a window.  The dedicated /add/ route remains
+    # available for the current UI and tests.
+    if request.method == "POST":
+        if not rw:
+            raise PermissionDenied
+        return _create_maintenance_window(request, project)
+
+    at = now()
+    summary = maintenance_summary(project, at)
+
+    active_windows = list(active_maintenances(project.id, at))
+    maintenance_windows = list(
+        Maintenance.objects.filter(project=project).order_by("-starts_at")[:30]
+    )
+    checks = list(Check.objects.filter(project=project))
+    num_down = sum(check.get_status() == "down" for check in checks)
+
+    form = None
+    if rw:
+        form = MaintenanceForm(
+            initial={
+                "name": "",
+                "starts_at": at.replace(microsecond=0),
+                "ends_at": (at + td(minutes=30)).replace(microsecond=0),
+            }
+        )
+
+    ctx = {
+        "page": "maintenance",
+        "project": project,
+        "rw": rw,
+        "maintenance_summary": summary,
+        "active_windows": active_windows,
+        "maintenance_windows": maintenance_windows,
+        "maintenance_form": form,
+        "maintenance_checks": checks,
+        "num_down": num_down,
+        "now": at,
+    }
+    return render(request, "front/maintenance.html", ctx)
+
+
+@login_required
+def maintenance_status(request: AuthenticatedHttpRequest, code: UUID) -> JsonResponse:
+    project, _rw = _get_project_for_user(request, code)
+    return JsonResponse(maintenance_summary(project))
+
+
+@login_required
+@require_POST
+def add_maintenance(request: AuthenticatedHttpRequest, code: UUID) -> HttpResponse:
+    project, rw = _get_project_for_user(request, code)
+    if not rw:
+        raise PermissionDenied
+    return _create_maintenance_window(request, project)
+
+
+@login_required
+@require_POST
+def end_maintenance(
+    request: AuthenticatedHttpRequest, code: UUID, maintenance_code: UUID
+) -> HttpResponse:
+    project, rw = _get_project_for_user(request, code)
+    if not rw:
+        raise PermissionDenied
+
+    window = get_object_or_404(
+        Maintenance, code=maintenance_code, project=project
+    )
+    if window.ended_at is None:
+        window.end_early()
+        messages.success(
+            request,
+            f"Maintenance “{window.name or 'Maintenance'}” ended early. "
+            "Notification suppression is off and the real check state is restored.",
+        )
+    else:
+        messages.info(request, "This maintenance window has already ended.")
+
+    return redirect("hc-maintenance", code=project.code)

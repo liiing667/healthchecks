@@ -1,0 +1,224 @@
+{% extends "base_project.html" %}
+{% load static %}
+
+{% block title %}Maintenance · {{ project.name|default:project.owner.email }}{% endblock %}
+
+{% block head %}
+    <link rel="stylesheet" href="{% static 'css/maintenance.css' %}">
+{% endblock %}
+
+{% block content %}
+<div class="maintenance-page">
+    <div class="row">
+        <div class="col-sm-12">
+            <div class="page-header" style="margin-top: 10px;">
+                <h1 style="margin-top: 0;">Maintenance windows</h1>
+                <p class="text-muted">
+                    Maintenance is bound to this project and an explicit UTC time range.
+                    Active windows suppress new notifications and show the remaining time.
+                    The underlying checks keep their real status; ending or expiring a
+                    window returns every surface to that same state.
+                </p>
+                <a class="btn btn-default" href="{% url 'hc-checks' project.code %}">
+                    Back to checks
+                </a>
+            </div>
+        </div>
+    </div>
+
+    {% if messages %}
+        <div class="maintenance-messages">
+            {% for message in messages %}
+                <p class="alert alert-{{ message.tags }}">{{ message }}</p>
+            {% endfor %}
+        </div>
+    {% endif %}
+
+    {% include "front/maintenance_banner.html" %}
+
+    <div class="row">
+        <div class="col-md-5">
+            <div class="panel panel-default">
+                <div class="panel-heading">
+                    <h3 class="panel-title">Schedule a window</h3>
+                </div>
+                <div class="panel-body">
+                    {% if rw and maintenance_form %}
+                        <form method="post" action="{% url 'hc-maintenance-add' project.code %}" class="maintenance-form">
+                            {% csrf_token %}
+                            {% if maintenance_form.non_field_errors %}
+                                <div class="alert alert-danger">
+                                    {{ maintenance_form.non_field_errors }}
+                                </div>
+                            {% endif %}
+
+                            <div class="form-group">
+                                <label for="id_name">Window name</label>
+                                {{ maintenance_form.name }}
+                                {{ maintenance_form.name.errors }}
+                            </div>
+
+                            <div class="form-group">
+                                <label for="id_starts_at">Start (UTC)</label>
+                                {{ maintenance_form.starts_at }}
+                                {{ maintenance_form.starts_at.errors }}
+                            </div>
+
+                            <div class="form-group">
+                                <label for="id_ends_at">End (UTC)</label>
+                                {{ maintenance_form.ends_at }}
+                                {{ maintenance_form.ends_at.errors }}
+                            </div>
+
+                            <p class="help-block">
+                                Use a short window for a live drill. Overlapping windows are
+                                treated as one suppression union; ending one overlapping
+                                window does not cancel the others.
+                            </p>
+
+                            <button type="submit" class="btn btn-primary">
+                                Create maintenance window
+                            </button>
+                        </form>
+                    {% else %}
+                        <div class="alert alert-info">
+                            You have read-only access to this project. A project manager or
+                            owner can schedule and end maintenance windows.
+                        </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
+        <div class="col-md-7">
+            <div class="panel panel-default">
+                <div class="panel-heading">
+                    <h3 class="panel-title">Real monitor state</h3>
+                </div>
+                <div class="panel-body">
+                    <p>
+                        <strong>{{ num_down }}</strong>
+                        check{{ num_down|pluralize }} currently
+                        <span class="text-danger">down</span>.
+                        Maintenance does not rewrite or hide these check states.
+                    </p>
+                    <div class="table-responsive">
+                        <table class="table table-condensed">
+                            <thead>
+                                <tr>
+                                    <th></th>
+                                    <th>Check</th>
+                                    <th>Current status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for check in maintenance_checks %}
+                                    <tr id="maintenance-check-{{ check.code }}">
+                                        <td>
+                                            <span class="status ic-{{ check.cached_status }}"></span>
+                                        </td>
+                                        <td>
+                                            <a href="{% url 'hc-details' check.code %}">
+                                                {{ check.name|default:"unnamed" }}
+                                            </a>
+                                        </td>
+                                        <td class="maintenance-check-status">
+                                            {{ check.get_status }}
+                                        </td>
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="panel panel-default">
+        <div class="panel-heading">
+            <h3 class="panel-title">Windows, overlap and early end</h3>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-hover">
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Start (UTC)</th>
+                        <th>End (UTC)</th>
+                        <th>State</th>
+                        <th>Remaining / start</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for window in maintenance_windows %}
+                        <tr>
+                            <td>{{ window.name|default:"Maintenance" }}</td>
+                            <td>{{ window.starts_at|date:"Y-m-d H:i:s" }}</td>
+                            <td>{{ window.ends_at|date:"Y-m-d H:i:s" }}</td>
+                            <td>
+                                {% if window.ended_at and window.ended_at <= window.starts_at %}
+                                    <span class="maintenance-window-status ended">Canceled</span>
+                                {% elif window.ended_at %}
+                                    <span class="maintenance-window-status ended">Ended early</span>
+                                {% elif window.is_active %}
+                                    <span class="maintenance-window-status active">Active</span>
+                                {% elif window.starts_at > now %}
+                                    <span class="maintenance-window-status scheduled">Scheduled</span>
+                                {% else %}
+                                    <span class="maintenance-window-status ended">Completed</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if window.is_active %}
+                                    {{ window.remaining_seconds }} seconds
+                                {% elif window.starts_at > now %}
+                                    Starts in {{ window.starts_at|timeuntil }}
+                                {% else %}
+                                    —
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if rw and not window.ended_at and window.starts_at <= now %}
+                                    <form
+                                        method="post"
+                                        action="{% url 'hc-maintenance-end' project.code window.code %}"
+                                        onsubmit="return confirm('End this maintenance window early?');">
+                                        {% csrf_token %}
+                                        <button type="submit" class="btn btn-warning btn-xs">
+                                            End early
+                                        </button>
+                                    </form>
+                                {% elif rw and not window.ended_at and window.starts_at > now %}
+                                    <form
+                                        method="post"
+                                        action="{% url 'hc-maintenance-end' project.code window.code %}"
+                                        onsubmit="return confirm('Cancel this scheduled maintenance window?');">
+                                        {% csrf_token %}
+                                        <button type="submit" class="btn btn-default btn-xs">
+                                            Cancel
+                                        </button>
+                                    </form>
+                                {% else %}
+                                    —
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% empty %}
+                        <tr>
+                            <td colspan="6" class="text-muted">
+                                No maintenance windows have been created for this project.
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+    <script src="{% static 'js/maintenance.js' %}"></script>
+{% endblock %}

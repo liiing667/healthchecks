@@ -26,6 +26,11 @@ $(function () {
                         $("#" + code + " div.spinner").toggleClass("started", el.started);
                         lastStarted[code] = el.started;
                     }
+
+                    var ribbon = $("#maintenance-ribbon-" + code);
+                    if (ribbon.length) {
+                        ribbon.toggle(!!el.maintenance);
+                    }
                 }
                 var downPostfix = anyDown ? "_down" : "";
                 favicon.href = `${base}/static/img/favicon${downPostfix}.svg`;

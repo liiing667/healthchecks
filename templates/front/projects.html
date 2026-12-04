@@ -2,6 +2,10 @@
 {% load compress static hc_extras %}
 
 {% block title %}{{ site_name }}{% endblock %}
+
+{% block head %}
+    <link rel="stylesheet" href="{% static 'css/maintenance.css' %}">
+{% endblock %}
 {% block favicon %}
     {% if any_down %}
     <link rel="icon" type="image/svg+xml" href="{% static 'img/favicon_down.svg' %}">
@@ -27,6 +31,11 @@
                             <div class="status ic-{{ project.overall_status }}"></div>
                             <div class="spinner {% if project.any_started %}started{% endif %}"></div>
                         </div>
+                        {% if project.maintenance_active %}
+                            <div id="maintenance-ribbon-{{ project.code }}" class="maintenance-ribbon">Maintenance</div>
+                        {% else %}
+                            <div id="maintenance-ribbon-{{ project.code }}" class="maintenance-ribbon" style="display:none;">Maintenance</div>
+                        {% endif %}
                         <h4>{{ project }}</h4>
                         <div>
                             {{ project.n_checks }} check{{ project.n_checks|pluralize }},

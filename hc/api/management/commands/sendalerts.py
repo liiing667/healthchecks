@@ -15,6 +15,7 @@ from django.core.management.base import BaseCommand
 from django.db import close_old_connections, connection
 from django.utils.timezone import now
 
+from hc.api.maintenance import maintenance_for_flip
 from hc.api.models import Check, Flip
 from hc.lib.statsd import statsd
 
@@ -31,6 +32,19 @@ def notify(flip: Flip) -> str | None:
 
     # Set or clear dates for followup nags
     check = flip.owner
+
+    maintenance = maintenance_for_flip(flip)
+    if maintenance is not None:
+        maintenance_label = maintenance.name or maintenance.starts_at.strftime(
+            "%Y-%m-%d %H:%M UTC"
+        )
+        logs = [
+            f"{check.code} goes {flip.new_status}",
+            f"  suppressed by maintenance {maintenance.code} ({maintenance_label})",
+        ]
+        logger.info("Suppressed flip %s by maintenance %s", flip.id, maintenance.code)
+        return "\n".join(logs)
+
     check.project.update_next_nag_dates()
     channels = flip.select_channels()
     if not channels:

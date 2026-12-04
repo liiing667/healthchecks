@@ -122,6 +122,10 @@
                     <a href="{% url 'hc-checks' project.code %}">Checks</a>
                 </li>
 
+                <li {% if page == 'maintenance' %} class="active" {% endif %}>
+                    <a href="{% url 'hc-maintenance' project.code %}">Maintenance</a>
+                </li>
+
                 {% with b=project.have_channel_issues %}
                 <li {% if b %}id="broken-channels"{% endif %} {% if page == 'channels' %}class="active"{% endif %}>
                     <a href="{% url 'hc-channels' project.code %}">

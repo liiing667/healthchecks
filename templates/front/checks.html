@@ -10,7 +10,12 @@
     {% endif %}
 {% endblock %}
 
+{% block head %}
+    <link rel="stylesheet" href="{% static 'css/maintenance.css' %}">
+{% endblock %}
+
 {% block content %}
+{% include "front/maintenance_banner.html" %}
 
 {% if num_available < 0 %}
 <div class="row">
@@ -240,4 +245,5 @@
 <script src="{% static 'js/add-check-modal.js' %}"></script>
 <script src="{% static 'js/slug-suggestions.js' %}"></script>
 {% endcompress %}
+<script src="{% static 'js/maintenance.js' %}"></script>
 {% endblock %}

@@ -45,6 +45,18 @@ project_urls = [
     path("checks/add/", views.add_check, name="hc-add-check"),
     path("checks/status/", views.status, name="hc-status"),
     path("integrations/", views.channels, name="hc-channels"),
+    path("maintenance/", views.maintenance_page, name="hc-maintenance"),
+    path(
+        "maintenance/status/",
+        views.maintenance_status,
+        name="hc-maintenance-status",
+    ),
+    path("maintenance/add/", views.add_maintenance, name="hc-maintenance-add"),
+    path(
+        "maintenance/<uuid:maintenance_code>/end/",
+        views.end_maintenance,
+        name="hc-maintenance-end",
+    ),
 ]
 
 # /

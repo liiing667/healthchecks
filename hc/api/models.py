@@ -672,6 +672,79 @@ class Check(models.Model):
         flip.save()
 
 
+class Maintenance(models.Model):
+    """A project-scoped interval during which alert notifications are suppressed.
+
+    The window is evaluated from the stored timestamps on every request and by
+    the notification worker.  No check status is rewritten to a special
+    maintenance state, so an expired or partially ended window can never leave
+    a real check permanently muted.
+    """
+
+    code = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
+    project = models.ForeignKey(Project, models.CASCADE, related_name="maintenance_windows")
+    name = models.CharField(max_length=200, blank=True)
+    starts_at = models.DateTimeField()
+    ends_at = models.DateTimeField()
+    created = models.DateTimeField(default=now)
+    created_by = models.ForeignKey(
+        User,
+        models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_maintenance_windows",
+    )
+    # Set when the operator ends the window before its scheduled end.  The
+    # original ends_at is retained for audit and countdown history.
+    ended_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-starts_at",)
+        indexes = (
+            models.Index(fields=["project", "starts_at"], name="api_maint_proj_start"),
+            models.Index(fields=["project", "ends_at"], name="api_maint_proj_end"),
+        )
+
+    def __str__(self) -> str:
+        label = self.name or "Maintenance"
+        return f"{label} ({self.project_id})"
+
+    def effective_end(self, at: datetime | None = None) -> datetime:
+        """Return the first effective end of this window.
+
+        An early end makes ended_at the effective end.  min() also protects
+        against a clock jump which records an implausibly late early-end time.
+        """
+        if self.ended_at is not None:
+            return min(self.ends_at, self.ended_at)
+        return self.ends_at
+
+    def is_active(self, at: datetime | None = None) -> bool:
+        at = at or now()
+        return self.starts_at <= at < self.effective_end(at)
+
+    def remaining_seconds(self, at: datetime | None = None) -> int:
+        at = at or now()
+        return max(0, int((self.effective_end(at) - at).total_seconds()))
+
+    def end_early(self, at: datetime | None = None) -> bool:
+        """Close an active (or not-yet-started) window early.
+
+        Returns True when the row was changed.  The timestamp is clamped to the
+        scheduled interval so a faulty clock cannot extend suppression.
+        """
+        if self.ended_at is not None:
+            return False
+
+        at = at or now()
+        if at < self.starts_at:
+            self.ended_at = at
+        else:
+            self.ended_at = min(at, self.ends_at)
+        self.save(update_fields=["ended_at"])
+        return True
+
+
 class PingDict(TypedDict):
     type: str
     date: str
@@ -1392,11 +1465,20 @@ class Flip(models.Model):
     def select_channels(self) -> list[Channel]:
         """Return a list of channels that need to be notified.
 
+        * Exclude transitions covered by an active project maintenance window.
         * Exclude all channels for new->up and paused->up transitions.
         * Exclude disabled channels
         * Exclude channels where transport.is_noop(status) returns True
         * Sort channels by last_notify_duration (shorter durations first)
         """
+
+        # Maintenance is evaluated from the transition timestamp.  The worker
+        # still marks the Flip as processed and keeps the real Check status,
+        # so the queue cannot block and a later transition is not muted.
+        from hc.api.maintenance import covering_maintenance
+
+        if covering_maintenance(self.owner.project_id, self.created) is not None:
+            return []
 
         # Don't send alerts on new->up and paused->up transitions
         if self.new_status == "up" and self.old_status in ("new", "paused"):

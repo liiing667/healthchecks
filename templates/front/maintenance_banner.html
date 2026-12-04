@@ -1,0 +1,66 @@
+{% load static hc_extras %}
+<div
+    id="maintenance-widget"
+    class="maintenance-widget"
+    data-status-url="{% url 'hc-status' project.code %}"
+    data-page="banner">
+    {{ maintenance_summary|json_script:"maintenance-summary-data" }}
+
+    <div
+        id="maintenance-active-card"
+        class="maintenance-card maintenance-active"
+        {% if not maintenance_summary.active %}hidden{% endif %}>
+        <div class="maintenance-badge" aria-hidden="true">MAINT</div>
+        <div class="maintenance-copy">
+            <div class="maintenance-kicker">Maintenance window active</div>
+            <div id="maintenance-title" class="maintenance-title">
+                {{ maintenance_summary.name|default:"Scheduled maintenance" }}
+            </div>
+            <div class="maintenance-meta">
+                Effective end:
+                <span id="maintenance-ends">
+                    {{ maintenance_summary.ends_at|iso_utc }}
+                </span>
+                UTC
+                {% if maintenance_summary.windows|length > 1 %}
+                    · {{ maintenance_summary.windows|length }} overlapping windows
+                {% endif %}
+            </div>
+        </div>
+        <div class="maintenance-countdown-box">
+            <div
+                id="maintenance-countdown"
+                class="maintenance-countdown"
+                data-ends-at="{{ maintenance_summary.ends_at }}">
+                {{ maintenance_summary.remaining_seconds }}s
+            </div>
+            <div class="maintenance-countdown-label">remaining</div>
+        </div>
+        <a class="btn btn-warning maintenance-manage-link" href="{% url 'hc-maintenance' project.code %}">
+            Manage
+        </a>
+    </div>
+
+    <div
+        id="maintenance-empty-card"
+        class="maintenance-card maintenance-ok"
+        {% if maintenance_summary.active %}hidden{% endif %}>
+        <div class="maintenance-badge ok" aria-hidden="true">OK</div>
+        <div class="maintenance-copy">
+            <div class="maintenance-kicker">No active maintenance</div>
+            <div class="maintenance-title">Notifications follow the real check state</div>
+            {% if maintenance_summary.upcoming %}
+                <div class="maintenance-meta">
+                    Next scheduled window:
+                    {{ maintenance_summary.upcoming.0.name|default:"Maintenance" }}
+                    · {{ maintenance_summary.upcoming.0.starts_at|slice:":16"|cut:"T" }} UTC
+                </div>
+            {% endif %}
+        </div>
+        {% if rw %}
+            <a class="btn btn-primary" href="{% url 'hc-maintenance' project.code %}">
+                Schedule maintenance
+            </a>
+        {% endif %}
+    </div>
+</div>
