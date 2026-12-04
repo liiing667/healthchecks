@@ -15,7 +15,7 @@ from django.core.management.base import BaseCommand
 from django.db import close_old_connections, connection
 from django.utils.timezone import now
 
-from hc.api.models import Check, Flip
+from hc.api.models import Check, Flip, NotificationDelivery
 from hc.lib.statsd import statsd
 
 logger = logging.getLogger("hc")
@@ -53,6 +53,11 @@ def notify(flip: Flip) -> str | None:
     statsd.timing("hc.sendalerts.dwellTime", send_start - flip.created)
     statsd.timing("hc.sendalerts.sendTime", now() - send_start)
     return "\n".join(logs)
+
+
+def recover_pending_patch_deliveries() -> int:
+    """Replay durable PATCH delivery tasks left by a stopped worker."""
+    return NotificationDelivery.recover_pending(method="PATCH")
 
 
 class Command(BaseCommand):
@@ -196,6 +201,11 @@ class Command(BaseCommand):
 
         signal.signal(signal.SIGTERM, self.on_signal)
         signal.signal(signal.SIGINT, self.on_signal)
+
+        try:
+            recover_pending_patch_deliveries()
+        except Exception:
+            logger.exception("Failed to recover pending PATCH deliveries")
 
         self.stdout.write("sendalerts is now running\n")
         while not self.shutdown:

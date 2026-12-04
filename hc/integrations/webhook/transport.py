@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any, NoReturn
 from urllib.parse import quote
 
 from django.conf import settings
@@ -11,6 +12,22 @@ from hc.lib.string import replace
 
 
 class Webhook(HttpTransport):
+    @classmethod
+    def raise_for_response(cls, response: Any) -> NoReturn:
+        # 4xx responses usually mean the URL, method, headers or request body
+        # are misconfigured. 5xx and transport failures are transient.
+        status_code = getattr(response, "status_code", None)
+        if isinstance(status_code, int) and 400 <= status_code < 500:
+            kind = "config"
+        elif isinstance(status_code, int) and status_code >= 500:
+            kind = "network"
+        else:
+            kind = "http"
+        raise TransportError(
+            f"Received status code {getattr(response, 'status_code', '?')}",
+            kind=kind,
+        )
+
     def prepare(
         self,
         template: str,
@@ -67,23 +84,29 @@ class Webhook(HttpTransport):
         return not have_url
 
     def notify(self, flip: Flip, notification: Notification) -> None:
+        spec = self.channel.webhook_spec(flip.new_status)
+        self.send_spec(flip, notification, spec)
+
+    def send_spec(
+        self,
+        flip: Flip,
+        notification: Notification | None,
+        spec: Any,
+    ) -> None:
         if not settings.WEBHOOKS_ENABLED:
             raise TransportError("Webhook notifications are not enabled.")
 
-        spec = self.channel.webhook_spec(flip.new_status)
         if not spec.url:
             raise TransportError("Empty webhook URL")
 
         method = spec.method.lower()
         url = self.prepare(spec.url, flip, urlencode=True)
-        retry = True
-        if notification.owner is None:
-            # This is a test notification.
-            # When sending a test notification, don't retry on failures.
-            retry = False
+        # Test notifications have an unsaved/dummy owner and no persisted
+        # Notification owner. They keep the historical single-attempt behavior.
+        retry = notification is None or notification.owner is not None
 
         body, body_bytes = spec.body, None
-        if body and spec.method in ("POST", "PUT"):
+        if body and spec.method.upper() in ("POST", "PUT", "PATCH"):
             body = self.prepare(body, flip, allow_ping_body=True)
             body_bytes = body.encode()
 

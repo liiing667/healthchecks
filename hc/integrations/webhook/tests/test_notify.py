@@ -7,7 +7,14 @@ from unittest.mock import Mock, patch
 from django.test.utils import override_settings
 from django.utils.timezone import now
 
-from hc.api.models import Channel, Check, Flip, Notification, Ping
+from hc.api.models import (
+    Channel,
+    Check,
+    Flip,
+    Notification,
+    NotificationDelivery,
+    Ping,
+)
 from hc.lib.curl import CurlError
 from hc.test import BaseTestCase
 
@@ -588,3 +595,61 @@ class NotifyWebhookTestCase(BaseTestCase):
         payload = mock_post.call_args.kwargs["data"]
         expected_payload = json.dumps("Body Line 1\nBody Line 2").encode()
         self.assertEqual(payload, expected_payload)
+
+    @patch("hc.api.transports.curl.request", autospec=True)
+    def test_webhooks_support_patch_with_body_headers_timeout_and_retry(
+        self, mock_request: Mock
+    ) -> None:
+        definition = {
+            "method_down": "PATCH",
+            "url_down": "http://example.org/patch",
+            "body_down": '{"name": "$NAME"}',
+            "headers_down": {
+                "Authorization": "Bearer token",
+                "X-Check": "$NAME",
+            },
+        }
+        self._setup_data(json.dumps(definition))
+        self.check.name = "Alice"
+        self.check.save()
+        mock_request.return_value.status_code = 204
+
+        error = self.channel.notify(self.flip)
+
+        self.assertEqual(error, "")
+        mock_request.assert_called_once()
+        args, kwargs = mock_request.call_args
+        self.assertEqual(args, ("patch", "http://example.org/patch"))
+        self.assertEqual(kwargs["data"], b'{"name": "Alice"}')
+        self.assertEqual(
+            kwargs["headers"],
+            {"Authorization": "Bearer token", "X-Check": "Alice"},
+        )
+        self.assertEqual(kwargs["timeout"], 30)
+
+        delivery = NotificationDelivery.objects.get()
+        self.assertEqual(delivery.method, "PATCH")
+        self.assertEqual(delivery.status, NotificationDelivery.Status.SUCCEEDED)
+        self.assertEqual(delivery.spec["method"], "PATCH")
+
+    @patch("hc.api.transports.curl.request", autospec=True)
+    def test_patch_uses_same_three_attempt_retry_policy(self, mock_request: Mock) -> None:
+        definition = {
+            "method_down": "PATCH",
+            "url_down": "http://example.org/patch",
+            "body_down": "patch",
+            "headers_down": {},
+        }
+        self._setup_data(json.dumps(definition))
+        mock_request.side_effect = [
+            CurlError("Connection timed out"),
+            CurlError("Connection timed out"),
+            Mock(status_code=200),
+        ]
+
+        error = self.channel.notify(self.flip)
+
+        self.assertEqual(error, "")
+        self.assertEqual(mock_request.call_count, 3)
+        delivery = NotificationDelivery.objects.get()
+        self.assertEqual(delivery.status, NotificationDelivery.Status.SUCCEEDED)

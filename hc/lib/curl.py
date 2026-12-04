@@ -66,7 +66,7 @@ def request(
     """Make a HTTP request using pycurl, return a Response object.
 
     The `method` argument specifies the HTTP verb, and must be
-    one of: "get", "post", "put".
+    one of: "get", "post", "put", "patch".
 
     The `url` argument is the target URL.
 
@@ -164,7 +164,7 @@ def request(
     headers_list = [_makeheader(k, v) for k, v in headers.items()]
     c.setopt(pycurl.HTTPHEADER, headers_list)
 
-    if method in ("post", "put"):
+    if method in ("post", "put", "patch"):
         if isinstance(data, dict):
             c.setopt(pycurl.POSTFIELDS, urlencode(data))
 
@@ -204,6 +204,29 @@ def request(
     c.close()
 
     return Response(status, buffer.getvalue())
+
+
+# Convenience wrapper around request for making "PATCH" requests
+def patch(
+    url: str,
+    data: Data = None,
+    *,
+    params: Params = None,
+    json: Any = None,
+    headers: Headers = None,
+    auth: Auth = None,
+    timeout: Timeout = None,
+) -> Response:
+    return request(
+        "patch",
+        url,
+        params=params,
+        data=data,
+        json=json,
+        headers=headers,
+        auth=auth,
+        timeout=timeout,
+    )
 
 
 # Convenience wrapper around request for making "GET" requests

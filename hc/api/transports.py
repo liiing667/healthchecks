@@ -54,9 +54,12 @@ def get_ping_body(ping: Ping | None, maxlen: int | None = None) -> str | None:
 
 
 class TransportError(Exception):
-    def __init__(self, message: str, permanent: bool = False) -> None:
+    def __init__(
+        self, message: str, permanent: bool = False, kind: str = "unknown"
+    ) -> None:
         self.message = message
         self.permanent = permanent
+        self.kind = kind
 
 
 class Transport:
@@ -133,7 +136,9 @@ class HttpTransport(Transport):
     @classmethod
     def raise_for_response(cls, response: curl.Response) -> NoReturn:
         # Subclasses can override this method to produce a more specific message.
-        raise TransportError(f"Received status code {response.status_code}")
+        raise TransportError(
+            f"Received status code {response.status_code}", kind="http"
+        )
 
     @classmethod
     def _request(
@@ -161,7 +166,7 @@ class HttpTransport(Transport):
             if r.status_code not in (200, 201, 202, 204, 205):
                 cls.raise_for_response(r)
         except curl.CurlError as e:
-            raise TransportError(e.message)
+            raise TransportError(e.message, kind="network")
 
     @classmethod
     def request(

@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 ### Improvements
 - Update the Telegram bot to optionally use X-Telegram-Bot-Api-Secret-Token
 - Add ability to edit existing Apprise integrations (#1373)
+- Add PATCH as a supported HTTP method for Webhook integrations (#1372)
 
 ### Bug Fixes
 - Security: strip CR and LF from header lines in the webhook integration

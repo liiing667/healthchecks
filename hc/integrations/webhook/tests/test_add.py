@@ -147,6 +147,39 @@ class AddWebhookTestCase(BaseTestCase):
         c = Channel.objects.get()
         self.assertEqual(c.down_webhook_spec.body, "hello")
 
+    def test_it_adds_patch_method_with_body_and_headers(self) -> None:
+        form = {
+            "name": "PATCH hook",
+            "method_down": "PATCH",
+            "url_down": "http://foo.com/patch",
+            "body_down": '{"status": "$STATUS"}',
+            "headers_down": "Authorization: Bearer secret\nX-Test: yes",
+            "method_up": "GET",
+            "url_up": "",
+        }
+
+        self.client.login(username="alice@example.org", password="password")
+        r = self.client.post(self.url, form)
+        self.assertRedirects(r, self.channels_url)
+
+        c = Channel.objects.get()
+        spec = c.down_webhook_spec
+        self.assertEqual(spec.method, "PATCH")
+        self.assertEqual(spec.url, "http://foo.com/patch")
+        self.assertEqual(spec.body, '{"status": "$STATUS"}')
+        self.assertEqual(
+            spec.headers,
+            {"Authorization": "Bearer secret", "X-Test": "yes"},
+        )
+
+        edit_url = f"/integrations/{c.code}/edit/"
+        r = self.client.get(edit_url)
+        self.assertContains(
+            r,
+            '<option selected>PATCH</option>',
+            html=False,
+        )
+
     def test_it_adds_headers(self) -> None:
         form = {
             "method_down": "GET",

@@ -33,6 +33,7 @@ from hc.api import transports
 from hc.lib import emails
 from hc.lib.date import month_boundaries, seconds_in_month
 from hc.lib.s3 import GetObjectError, get_object, put_object, remove_objects
+from hc.lib.statsd import statsd
 from hc.lib.urls import absolute_reverse
 
 STATUSES = (("up", "Up"), ("down", "Down"), ("new", "New"), ("paused", "Paused"))
@@ -1170,8 +1171,24 @@ class Channel(models.Model):
             return "Channel or check does not exist any more"
 
         start, error, disabled = now(), "", self.disabled
+        delivery: NotificationDelivery | None = None
+        if not is_test and self.kind == "webhook" and self._uses_patch(flip.new_status):
+            spec = self.webhook_spec(flip.new_status)
+            delivery = NotificationDelivery.enqueue(
+                channel=self,
+                notification=n,
+                owner=flip.owner,
+                flip=flip,
+                check_status=flip.new_status,
+                method=spec.method,
+                spec=spec.model_dump(),
+            )
+
         try:
-            self.transport.notify(flip, notification=n)
+            if delivery is not None:
+                error = delivery.dispatch(flip=flip, notification=n)
+            else:
+                self.transport.notify(flip, notification=n)
 
         except transports.TransportError as e:
             disabled = True if e.permanent else disabled
@@ -1186,6 +1203,15 @@ class Channel(models.Model):
         )
 
         return error
+
+    def _uses_patch(self, status: str) -> bool:
+        if self.kind != "webhook":
+            return False
+        try:
+            doc = json.loads(self.value)
+        except (json.JSONDecodeError, TypeError):
+            return False
+        return str(doc.get(f"method_{status}", "")).upper() == "PATCH"
 
     def icon_path(self) -> str:
         return f"img/{self.kind}.png"
@@ -1433,6 +1459,207 @@ class Flip(models.Model):
             return self.created - prev_flip.created
 
         return None
+
+
+class NotificationDelivery(models.Model):
+    """Durable intent to deliver one webhook notification.
+
+    The PATCH integration uses this outbox so the HTTP method and rendered
+    request specification survive worker restarts and queue replays. Rows are
+    cascade-deleted with their channel, so deleting a channel removes its
+    pending delivery tasks.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending"
+        SENDING = "sending"
+        SUCCEEDED = "succeeded"
+        FAILED = "failed"
+        RETRY_WAIT = "retry_wait"
+
+    METRIC_PREFIX = "hc.notifications.webhook.patch"
+
+    code = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
+    channel = models.ForeignKey(
+        Channel, models.CASCADE, related_name="notification_deliveries"
+    )
+    notification = models.ForeignKey(
+        Notification,
+        models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="delivery_records",
+    )
+    owner = models.ForeignKey(
+        Check,
+        models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="notification_deliveries",
+    )
+    flip = models.ForeignKey(
+        Flip,
+        models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="notification_deliveries",
+    )
+    check_status = models.CharField(max_length=6, default="down")
+    kind = models.CharField(max_length=20, default="webhook")
+    method = models.CharField(max_length=10, default="PATCH")
+    spec = models.JSONField(default=dict, blank=True)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True
+    )
+    attempts = models.PositiveIntegerField(default=0)
+    max_attempts = models.PositiveIntegerField(default=3)
+    error = models.CharField(max_length=200, blank=True, default="")
+    error_kind = models.CharField(max_length=20, blank=True, default="")
+    queued_at = models.DateTimeField(default=now)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = (
+            models.Index(
+                fields=["status", "queued_at"],
+                name="api_notif_delivery_status",
+            ),
+        )
+
+    @classmethod
+    def enqueue(
+        cls,
+        *,
+        channel: Channel,
+        spec: dict[str, Any],
+        method: str = "PATCH",
+        notification: Notification | None = None,
+        owner: Check | None = None,
+        flip: Flip | None = None,
+        check_status: str = "down",
+    ) -> NotificationDelivery:
+        owner_id = owner.pk if owner is not None and not owner._state.adding else None
+        flip_id = flip.pk if flip is not None and not flip._state.adding else None
+        delivery = cls.objects.create(
+            channel=channel,
+            notification=notification,
+            owner_id=owner_id
+            or (notification.owner_id if notification is not None else None),
+            flip_id=flip_id,
+            check_status=check_status,
+            method=method.upper(),
+            spec=spec,
+            status=cls.Status.PENDING,
+        )
+        statsd.incr(f"{cls.METRIC_PREFIX}.queued")
+        return delivery
+
+    def _metric(self, name: str) -> None:
+        statsd.incr(f"{self.METRIC_PREFIX}.{name}")
+
+    def mark_sending(self) -> None:
+        self.status = self.Status.SENDING
+        self.attempts += 1
+        self.started_at = now()
+        self.save(update_fields=["status", "attempts", "started_at", "updated_at"])
+        self._metric("send")
+
+    def mark_succeeded(self) -> None:
+        self.status = self.Status.SUCCEEDED
+        self.error = ""
+        self.error_kind = ""
+        self.finished_at = now()
+        self.save(
+            update_fields=[
+                "status",
+                "error",
+                "error_kind",
+                "finished_at",
+                "updated_at",
+            ]
+        )
+        self._metric("succeeded")
+
+    def mark_failed(self, error: str, kind: str = "network") -> None:
+        self.status = self.Status.FAILED
+        self.error = error[:200]
+        self.error_kind = kind[:20]
+        self.finished_at = now()
+        self.save(
+            update_fields=[
+                "status",
+                "error",
+                "error_kind",
+                "finished_at",
+                "updated_at",
+            ]
+        )
+        metric = "config_error" if kind == "config" else "network_failure"
+        self._metric(metric)
+
+    def dispatch(
+        self,
+        flip: Flip | None = None,
+        notification: Notification | None = None,
+    ) -> str:
+        """Send this persisted delivery and update its final state.
+
+        A succeeded delivery is a no-op. This makes restart replay and queue
+        retries idempotent at the outbox level.
+        """
+        if self.status == self.Status.SUCCEEDED:
+            return ""
+
+        self.mark_sending()
+        channel = Channel.objects.filter(pk=self.channel_id).first()
+        if flip is None and self.flip_id:
+            flip = Flip.objects.filter(pk=self.flip_id).first()
+        if notification is None and self.notification_id:
+            notification = Notification.objects.filter(pk=self.notification_id).first()
+
+        if channel is None or flip is None:
+            self.mark_failed("Channel or check does not exist any more", "missing")
+            return self.error
+
+        try:
+            # Import lazily to keep model loading independent of integrations.
+            from hc.integrations.webhook.transport import Webhook
+
+            spec = WebhookSpec.model_validate(self.spec or {})
+            Webhook(channel).send_spec(flip, notification, spec)
+        except transports.TransportError as e:
+            self.mark_failed(e.message, getattr(e, "kind", "network"))
+            return e.message
+        except Exception as e:  # noqa: BLE001 - keep recovery worker alive
+            self.mark_failed(str(e), "unknown")
+            return self.error
+
+        self.mark_succeeded()
+        if self.notification_id:
+            Notification.objects.filter(id=self.notification_id).update(error="")
+        return ""
+
+    @classmethod
+    def recover_pending(
+        cls, *, method: str | None = "PATCH", limit: int = 100
+    ) -> int:
+        qs = cls.objects.filter(
+            status__in=[
+                cls.Status.PENDING,
+                cls.Status.SENDING,
+                cls.Status.RETRY_WAIT,
+            ]
+        ).order_by("queued_at")
+        if method:
+            qs = qs.filter(method=method.upper())
+
+        processed = 0
+        for delivery in qs[:limit]:
+            delivery.dispatch()
+            processed += 1
+        return processed
 
 
 class TokenBucket(models.Model):

@@ -56,12 +56,16 @@ class WebhookForm(forms.Form):
     error_css_class = "has-error"
     name = forms.CharField(max_length=100, required=False)
 
-    method_down = forms.ChoiceField(initial="GET", choices=_choices("GET,POST,PUT"))
+    method_down = forms.ChoiceField(
+        initial="GET", choices=_choices("GET,POST,PUT,PATCH")
+    )
     body_down = forms.CharField(max_length=1000, required=False)
     headers_down = HeadersField(required=False)
     url_down = LaxURLField(max_length=1000, required=False, assume_scheme="https")
 
-    method_up = forms.ChoiceField(initial="GET", choices=_choices("GET,POST,PUT"))
+    method_up = forms.ChoiceField(
+        initial="GET", choices=_choices("GET,POST,PUT,PATCH")
+    )
     body_up = forms.CharField(max_length=1000, required=False)
     headers_up = HeadersField(required=False)
     url_up = LaxURLField(max_length=1000, required=False, assume_scheme="https")

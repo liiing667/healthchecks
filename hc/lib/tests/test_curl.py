@@ -154,6 +154,21 @@ class CurlTestCase(SimpleTestCase):
         self.assertEqual(obj.opts[pycurl.READDATA].getvalue(), b"[1, 2, 3]")
         self.assertEqual(obj.opts[pycurl.INFILESIZE], 9)
 
+    @patch("hc.lib.curl.pycurl.Curl")
+    def test_it_patches_form(self, mock: Mock) -> None:
+        mock.return_value = obj = FakeCurl()
+        request("patch", "http://example.org", data={"a": "b", "c": "d"})
+        self.assertEqual(obj.opts[pycurl.CUSTOMREQUEST], "PATCH")
+        self.assertEqual(obj.opts[pycurl.POSTFIELDS], "a=b&c=d")
+
+    @patch("hc.lib.curl.pycurl.Curl")
+    def test_it_patches_bytes(self, mock: Mock) -> None:
+        mock.return_value = obj = FakeCurl()
+        request("patch", "http://example.org", data=b"hello")
+        self.assertEqual(obj.opts[pycurl.CUSTOMREQUEST], "PATCH")
+        self.assertEqual(obj.opts[pycurl.READDATA].getvalue(), b"hello")
+        self.assertEqual(obj.opts[pycurl.INFILESIZE], 5)
+
     @override_settings(INTEGRATIONS_ALLOW_PRIVATE_IPS=False)
     @patch("hc.lib.curl.pycurl.Curl")
     def test_it_rejects_private_ip(self, mock: Mock) -> None:

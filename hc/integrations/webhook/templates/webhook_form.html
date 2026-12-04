@@ -60,6 +60,7 @@
                         <option{% if form.method_down.value == "GET" %} selected{% endif %}>GET</option>
                         <option{% if form.method_down.value == "POST" %} selected{% endif %}>POST</option>
                         <option{% if form.method_down.value == "PUT" %} selected{% endif %}>PUT</option>
+                        <option{% if form.method_down.value == "PATCH" %} selected{% endif %}>PATCH</option>
                     </select>
                     <input
                         name="url_down"
@@ -116,6 +117,7 @@
                         <option{% if form.method_up.value == "GET" %} selected{% endif %}>GET</option>
                         <option{% if form.method_up.value == "POST" %} selected{% endif %}>POST</option>
                         <option{% if form.method_up.value == "PUT" %} selected{% endif %}>PUT</option>
+                        <option{% if form.method_up.value == "PATCH" %} selected{% endif %}>PATCH</option>
                     </select>
                     <input
                         name="url_up"
